@@ -46,7 +46,8 @@ rather than downloading file contents; with git older than 2.44 git itself may s
 ## Platforms
 
 Windows, Linux and macOS, with Python 3.8+ and git 2.24+. CI runs the whole test suite on all
-three (oldest available Python, 3.9 or 3.10, and 3.13), including a UI suite that drives headless Chrome through every feature.
+three (oldest available Python, 3.9 or 3.10, and 3.13): Linux on every push, Windows and macOS
+when a commit on `main` is tagged, including a UI suite that drives headless Chrome through every feature.
 
 | | App window | Notes |
 | --- | --- | --- |
