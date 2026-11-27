@@ -35,7 +35,7 @@ STATIC = {
 }
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'"
+    "img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'"
 )
 
 
@@ -177,7 +177,8 @@ class GitGraphServer(ThreadingHTTPServer):
     def __init__(self, repo: str, port: int = 0, auto_exit: bool = True, verbose: bool = False,
                  default_order: str = "date", default_scope: str = "all",
                  remotes: bool = True, tags: bool = True, max_count: int = 0,
-                 startup_timeout_s: float = 60.0, watch_interval_s: float = 1.5):
+                 startup_timeout_s: float = 60.0, watch_interval_s: float = 1.5,
+                 avatars: bool = True, avatar_service=None):
         super().__init__(("127.0.0.1", port), Handler)
         self.repo = repo
         self.verbose = verbose
@@ -198,6 +199,10 @@ class GitGraphServer(ThreadingHTTPServer):
             "maxCount": max_count,
         }
         self._static_cache: Dict[str, bytes] = {}
+        self._avatars_enabled = avatars
+        self._avatar_service = avatar_service
+        self._avatar_lock = threading.Lock()
+        self._avatar_ready = avatar_service is not None or not avatars
         self._launch_lock = threading.Lock()
         self.launch_file: Optional[str] = None  # private redirect page handed to the browser
 
@@ -208,6 +213,18 @@ class GitGraphServer(ThreadingHTTPServer):
         host, port = self.server_address[:2]
         self.server_name = str(host)
         self.server_port = int(port)
+
+    def avatar_service(self):
+        """The author-picture service for this repo's host, or None (lazy: one git call)."""
+        if not self._avatar_ready:
+            with self._avatar_lock:
+                if not self._avatar_ready:
+                    from . import avatars
+                    from .browser import cache_dir
+                    host = avatars.detect_host(self.repo)
+                    self._avatar_service = avatars.AvatarService(host, cache_dir()) if host else None
+                    self._avatar_ready = True
+        return self._avatar_service
 
     @property
     def url(self) -> str:
@@ -423,6 +440,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._commit(q)
             elif route == "api/files":
                 self._files(q)
+            elif route == "api/avatar":
+                self._avatar(q)
             elif route == "api/events":
                 self._events()
             else:
@@ -457,6 +476,7 @@ class Handler(BaseHTTPRequestHandler):
             "refs": [r.to_json() for r in refs],
             "defaults": srv.defaults,
             "signature": srv.watcher.current(),
+            "avatars": srv.avatar_service() is not None,
         })
 
     def _log(self, q: Dict[str, List[str]]) -> None:
@@ -522,6 +542,19 @@ class Handler(BaseHTTPRequestHandler):
     def _commit(self, q: Dict[str, List[str]]) -> None:
         sha = (q.get("sha") or [""])[-1]
         self._json(gitdata.commit_details(self.server.repo, sha))
+
+    def _avatar(self, q: Dict[str, List[str]]) -> None:
+        service = self.server.avatar_service()
+        email = (q.get("email") or [""])[-1]
+        sha = (q.get("sha") or [""])[-1] or None
+        if sha is not None and not gitdata.is_sha(sha):
+            raise ValueError("bad commit id")
+        found = service.get(email, sha) if service is not None else None
+        if not found:  # "no picture" is a normal answer, not an error (keeps consoles clean)
+            self._send(204, b"", "text/plain")
+            return
+        data, ctype = found
+        self._send(200, data, ctype)
 
     def _files(self, q: Dict[str, List[str]]) -> None:
         sha = (q.get("sha") or [""])[-1]

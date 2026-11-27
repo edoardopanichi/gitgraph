@@ -110,11 +110,53 @@
     return (a + b).toUpperCase();
   }
 
-  function avatarHtml(name, email, cls) {
+  // Profile pictures from the repository's GitHub/GitLab host, fetched in the
+  // background (2 at a time, newest request first) and kept as blob URLs.
+  // Until one arrives, or if there is none, the coloured initials show.
+  var avatarCache = new Map(); // lower-case email -> blob URL | null | 'pending'
+  var avatarQueue = [];
+  var avatarActive = 0;
+  function avatarFor(email, sha) {
+    if (!S.meta || !S.meta.avatars || !email) return null;
+    var key = email.toLowerCase();
+    var v = avatarCache.get(key);
+    if (v === undefined) {
+      avatarCache.set(key, 'pending');
+      avatarQueue.push([email, sha]);
+      pumpAvatars();
+      return null;
+    }
+    return v === 'pending' ? null : v;
+  }
+  function pumpAvatars() {
+    while (avatarActive < 2 && avatarQueue.length) {
+      var job = avatarQueue.pop();
+      avatarActive++;
+      fetchAvatar(job[0], job[1]);
+    }
+  }
+  function fetchAvatar(email, sha) {
+    var key = email.toLowerCase();
+    fetch('api/avatar?email=' + encodeURIComponent(email) + (sha ? '&sha=' + sha : '')).then(function (res) {
+      return res.status === 200 ? res.blob() : null; // 204: no picture
+    }).then(function (blob) {
+      avatarCache.set(key, blob ? URL.createObjectURL(blob) : null);
+      if (blob) { invalidateRows(); schedule(); }
+    }, function () {
+      avatarCache.set(key, null);
+    }).then(function () {
+      avatarActive--;
+      pumpAvatars();
+    });
+  }
+
+  function avatarHtml(name, email, cls, sha) {
     var hue = hashStr((email || name || '').toLowerCase()) % 360;
     var light = S.theme === 'dark' ? 42 : 48;
-    return '<span class="avatar' + (cls ? ' ' + cls : '') + '" style="background:hsl(' + hue + ' 52% ' + light + '%)">' +
-      esc(initials(name)) + '</span>';
+    var url = avatarFor(email, sha);
+    return '<span class="avatar' + (cls ? ' ' + cls : '') + (url ? ' has-img' : '') +
+      '" style="background:hsl(' + hue + ' 52% ' + light + '%)">' +
+      (url ? '<img src="' + esc(url) + '" alt="" decoding="async">' : esc(initials(name))) + '</span>';
   }
 
   function relTime(t) {
@@ -751,7 +793,7 @@
     var sha = D.shas[r];
     var color = S.palette[D.layout.color[r] % S.palette.length];
     var q = S.query;
-    return avatarHtml(D.author[r], D.email[r]) +
+    return avatarHtml(D.author[r], D.email[r], '', D.shas[r]) +
       '<span class="refs">' + refPills(sha, color, S.pillLimit) + '</span>' +
       '<span class="subject">' + highlight(D.subj[r], q) + '</span>' +
       '<span class="author">' + highlight(D.author[r], q) + '</span>' +
@@ -870,8 +912,9 @@
     return p;
   }
 
-  function personHtml(name, email, t) {
-    return '<div class="person">' + avatarHtml(name, email) + '<div><div>' + esc(name) +
+  // sha: only for the author (GitHub resolves a commit's author, not its committer)
+  function personHtml(name, email, t, sha) {
+    return '<div class="person">' + avatarHtml(name, email, '', sha) + '<div><div>' + esc(name) +
       '</div><small>' + esc(email) + '</small><small>' + esc(absTime(t)) + ' · ' + esc(relTime(t)) + '</small></div></div>';
   }
 
@@ -893,7 +936,7 @@
       '<pre class="message muted">Loading…</pre>' +
       '<dl class="meta">' +
       '<dt>Commit</dt><dd><div class="shabox">' + esc(sha) + ' <button type="button" class="copy" data-copy="' + esc(sha) + '">Copy</button></div></dd>' +
-      '<dt>Author</dt><dd>' + personHtml(D.author[r], D.email[r], D.at[r]) + '</dd>' +
+      '<dt>Author</dt><dd>' + personHtml(D.author[r], D.email[r], D.at[r], D.shas[r]) + '</dd>' +
       '<dt class="committer-row" hidden>Committer</dt><dd class="committer-row" hidden></dd>' +
       '<dt>Parents</dt><dd>' + shaLinks(D.parents[r]) + '</dd>' +
       '<dt>Children</dt><dd class="children"><span class="muted">…</span></dd>' +
@@ -997,7 +1040,7 @@
     var color = S.palette[D.layout.color[r] % S.palette.length];
     var pills = refPills(sha, color);
     tooltip.innerHTML =
-      '<div class="tt-head">' + avatarHtml(D.author[r], D.email[r]) +
+      '<div class="tt-head">' + avatarHtml(D.author[r], D.email[r], '', D.shas[r]) +
       '<div><div class="tt-name">' + esc(D.author[r]) + '</div>' +
       '<div class="tt-sub">' + esc(absTime(D.at[r])) + '</div></div></div>' +
       '<div class="tt-sub">' + esc(sha) + '</div>' +

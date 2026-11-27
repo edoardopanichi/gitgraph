@@ -46,6 +46,8 @@ def build_parser(prog: str = "gitgraph") -> argparse.ArgumentParser:
     p.add_argument("-f", "--foreground", action="store_true",
                    help="stay attached to the terminal (Ctrl+C stops the server)")
     p.add_argument("-p", "--port", type=_port, default=0, help="port to listen on (default: random)")
+    p.add_argument("--no-avatars", action="store_true",
+                   help="don't show GitHub/GitLab profile pictures (initials only, no network)")
     p.add_argument("--verbose", action="store_true", help="log HTTP requests")
     p.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     return p
@@ -55,7 +57,7 @@ def _child_argv(args: argparse.Namespace, repo: str) -> List[str]:
     argv = [sys.executable, "-m", "gitgraph", repo, "--child", "--foreground",
             "--order", args.order, "--scope", args.scope, "--max-count", str(args.max_count),
             "--port", str(args.port)]
-    for flag in ("no_remotes", "no_tags", "tab", "verbose"):
+    for flag in ("no_remotes", "no_tags", "tab", "verbose", "no_avatars"):
         if getattr(args, flag):
             argv.append("--" + flag.replace("_", "-"))
     return argv
@@ -120,6 +122,7 @@ def serve(args: argparse.Namespace, repo: str) -> int:
             remotes=not args.no_remotes,
             tags=not args.no_tags,
             max_count=max(0, args.max_count),
+            avatars=not (args.no_avatars or os.environ.get("GITGRAPH_NO_AVATARS")),
             startup_timeout_s=_env_float("GITGRAPH_STARTUP_TIMEOUT", 60.0),
         )
     except OSError as exc:

@@ -58,12 +58,14 @@ def test_not_a_repo(tmp_path, capsys):
 
 
 def test_child_argv_roundtrip(repo):
-    args = cli.build_parser().parse_args([str(repo.path), "--order", "topo", "--no-tags", "-n", "50", "--tab"])
+    args = cli.build_parser().parse_args([str(repo.path), "--order", "topo", "--no-tags", "-n", "50", "--tab",
+                                          "--no-avatars"])
     argv = cli._child_argv(args, str(repo.path))
     assert argv[:3] == [sys.executable, "-m", "gitgraph"]
     again = cli.build_parser().parse_args(argv[3:])
     assert again.child and again.foreground and again.order == "topo"
     assert again.no_tags and not again.no_remotes and again.max_count == 50 and again.tab
+    assert again.no_avatars
 
 
 def _env(**extra):

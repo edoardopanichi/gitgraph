@@ -12,8 +12,9 @@ gitgraph          # or: git graph
 A window opens with the whole history: colored branch lanes, merge curves, branch and tag
 labels, a date column, and the full commit message when you hover a commit dot. It works the
 same for GitHub, GitLab or purely local repositories, because it only reads the local `.git`
-and never contacts a remote (in partial clones it lists changed files without line counts
-rather than downloading file contents; with git older than 2.44 git itself may still fetch them).
+and never runs git commands against a remote (in partial clones it lists changed files without line
+counts rather than downloading file contents; with git older than 2.44 git itself may still fetch
+them). The only network access is for author pictures, see below.
 
 ![gitgraph, dark theme, hovering a merge commit](docs/screenshot-dark.png)
 
@@ -40,6 +41,8 @@ rather than downloading file contents; with git older than 2.44 git itself may s
 - **Keyboard**: `↑ ↓` / `j k` move, `Enter` details, `p` / `c` parent / child, `h` HEAD,
   `y` copy SHA, `/` search, `← →` scroll the graph sideways, `?` all shortcuts.
 - Light and dark theme (follows the system, toggle in the toolbar).
+- **Author pictures** from the repository's GitHub or GitLab host, with no setup (see below);
+  coloured initials otherwise.
 - **No dependencies**: just Python ≥ 3.8 and git. Opens a chromeless app window when Chrome,
   Edge, Brave, Chromium or Vivaldi is installed, otherwise a normal browser tab.
 
@@ -90,6 +93,7 @@ PATH                     repository or any folder inside it (default: .)
 --no-tags                hide tags
 -n, --max-count N        show at most N commits
 --tab                    open a normal browser tab instead of an app window
+--no-avatars             initials only: never contact GitHub/GitLab for pictures
 --no-open                only print the URL and serve until Ctrl+C
 -f, --foreground         stay attached to the terminal
 -p, --port PORT          port to listen on (default: random)
@@ -109,6 +113,28 @@ Environment variables:
 | --- | --- |
 | `GITGRAPH_BROWSER` | Browser executable (name or path) to use for the app window. |
 | `GITGRAPH_STARTUP_TIMEOUT` | Seconds the background server waits for a window to connect (default 60). |
+| `GITGRAPH_NO_AVATARS` | Any value: same as `--no-avatars`. |
+
+### Author pictures
+
+When the `origin` remote is on GitHub or GitLab (gitlab.com or self-hosted), commits show their
+authors' profile pictures. Nothing to configure:
+
+- GitHub: `…@users.noreply.github.com` emails map directly to a picture. Other emails are looked
+  up once through GitHub's public API (60 lookups/hour without a token; if `GITHUB_TOKEN`,
+  `GH_TOKEN` or a logged-in `gh` CLI is already there, it is used, which also covers private
+  repositories).
+- GitLab: GitLab's public avatar lookup. Pictures that GitLab would take from Gravatar are
+  ignored; only pictures uploaded to the GitLab instance are shown.
+- Other hosts, no picture, offline, rate limits: the coloured initials. No other service is
+  ever contacted, and the page itself never talks to the internet (pictures go through the
+  local server).
+- Pictures are cached for 7 days ("no picture" for 1 day) in the cache folder
+  (`~/Library/Caches/gitgraph`, `~/.cache/gitgraph`, `%LOCALAPPDATA%\gitgraph`). The cache is
+  capped at 20 MB (least recently used pictures go first), each picture at 512 KB, and one run
+  makes at most 300 lookups, so a repository with thousands of contributors can't download much.
+- Lookups send authors' email addresses to the repository's own host. Use `--no-avatars` to
+  turn the feature off.
 
 Tip for very large repositories: `git commit-graph write --reachable` (or a recent `git gc`)
 makes the first screen appear much sooner.

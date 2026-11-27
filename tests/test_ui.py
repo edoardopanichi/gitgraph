@@ -265,3 +265,29 @@ def test_launch_link_long_message_and_label_filters(ui_server, demo_repo):
     assert res["tagPills"] > 0 and res["tagPillsOff"] == 0
     assert res["ltsSearch"] == "no matches"
     check_audits(res)
+
+
+def test_profile_pictures_replace_initials(demo_repo):
+    """With a GitHub/GitLab host, authors' pictures replace the initials (stubbed host)."""
+    from test_avatars import StubService
+
+    srv = GitGraphServer(str(demo_repo.path), auto_exit=False, avatar_service=StubService())
+    t = threading.Thread(target=srv.run, daemon=True)
+    t.start()
+    try:
+        res = run_plan(srv, {"width": 1280, "height": 800, "steps": [
+            {"until": LOADED, "timeout": 60000},
+            {"until": "document.querySelectorAll('.row .avatar.has-img img').length > 0", "timeout": 10000},
+            {"wait": 300},
+            {"eval": "document.querySelectorAll('.row .avatar.has-img').length", "name": "pictures"},
+            {"eval": "document.querySelectorAll('.row .avatar:not(.has-img)').length", "name": "initials"},
+            {"eval": "Array.prototype.every.call(document.querySelectorAll('.row .avatar.has-img img'),"
+                     " function (i) { return i.complete && i.naturalWidth > 0; })", "name": "loaded"},
+            audit("avatars"), shot("avatars"),
+        ]})
+    finally:
+        srv.shutdown()
+        t.join(5)
+    assert res["pictures"] > 0 and res["initials"] > 0  # alice has a picture, the others keep initials
+    assert res["loaded"] is True
+    check_audits(res)
