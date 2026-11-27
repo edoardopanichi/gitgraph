@@ -89,11 +89,21 @@ credential helper or token.)
 This installs two commands, `gitgraph` and `git-graph`; git picks up the second one, so
 `git graph` works too.
 
-To update, reinstall from the repository (`pipx upgrade` does not re-fetch git installs):
+To update to the latest `main`:
+
+```sh
+pipx upgrade gitgraph
+gitgraph --version
+```
+
+`pipx upgrade` fetches the repository again but installs it only when the version number
+on `main` is higher than the installed one, so every release bumps `__version__`. To install
+`main` (or a branch, or a local clone) at the same version, reinstall it:
 
 ```sh
 pipx install --force git+ssh://git@github.com/edoardopanichi/gitgraph.git
-gitgraph --version
+pipx install --force git+ssh://git@github.com/edoardopanichi/gitgraph.git@<branch>
+pipx install --force /path/to/your/clone
 ```
 
 ## Usage
