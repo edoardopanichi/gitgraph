@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gitgraph"
+dynamic = ["version"]
+description = "Open an interactive, GitLab-style commit graph of any git repository with one command."
+readme = "README.md"
+requires-python = ">=3.8"
+authors = [{ name = "Edoardo Panichi" }]
+keywords = ["git", "graph", "visualization", "gitlab", "cli"]
+classifiers = [
+    "Environment :: Console",
+    "Environment :: Web Environment",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Version Control :: Git",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+gitgraph = "gitgraph.cli:main"
+git-graph = "gitgraph.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/edoardopanichi/gitgraph"
+
+[tool.setuptools.dynamic]
+version = { attr = "gitgraph.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+gitgraph = ["web/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,195 @@
+import subprocess
+
+import pytest
+
+from gitgraph import gitdata
+
+
+def read_log(repo_path, **kw):
+    args = gitdata.log_args(**kw)
+    proc = gitdata.start_log(str(repo_path), args)
+    out, _ = proc.communicate()
+    assert proc.returncode == 0
+    rows = []
+    for line in out.decode("utf-8").splitlines():
+        f = line.split("\x1f")
+        assert len(f) == len(gitdata.LOG_FIELDS), line
+        rows.append(f)
+    return rows
+
+
+def test_find_repo_from_subdir(repo):
+    sub = repo.path / "deep" / "er"
+    sub.mkdir(parents=True)
+    assert gitdata.find_repo(str(sub)) == str(repo.path.resolve())
+
+
+def test_find_repo_from_git_dir(repo):
+    found = gitdata.find_repo(str(repo.path / ".git"))
+    assert found.endswith(".git")
+    assert len(read_log(found)) == len(repo.shas)
+
+
+def test_find_repo_errors(tmp_path):
+    with pytest.raises(gitdata.GitError):
+        gitdata.find_repo(str(tmp_path / "missing"))
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    with pytest.raises(gitdata.GitError):
+        gitdata.find_repo(str(plain))
+
+
+def test_find_repo_bare(make_repo, repo):
+    bare = make_repo("bare.git", bare=True)
+    repo.git("push", "-q", str(bare.path), "main")
+    found = gitdata.find_repo(str(bare.path))
+    assert found.rstrip("/").endswith("bare.git")
+    # HEAD of a fresh bare repo may be unborn (git < 2.28 defaults to master)
+    has_head = gitdata.head_info(found)["sha"] is not None
+    rows = read_log(found, has_head=has_head)
+    assert len(rows) == 6  # everything reachable from main
+
+
+def test_list_refs(repo):
+    refs = {r.full: r for r in gitdata.list_refs(str(repo.path))}
+    assert refs["refs/heads/main"].kind == "head"
+    assert refs["refs/heads/feature/x"].name == "feature/x"
+    assert refs["refs/remotes/origin/main"].kind == "remote"
+    assert "refs/remotes/origin/HEAD" not in refs  # symbolic refs are skipped
+    assert "refs/notes/commits" not in refs
+    # both tags resolve to the merge commit; the annotated one is peeled
+    assert refs["refs/tags/v1.0"].sha == repo.shas["merge"]
+    assert refs["refs/tags/v1.1"].sha == repo.shas["merge"]
+    assert refs["refs/tags/v1.1"].kind == "tag"
+
+
+def test_tag_on_tree_is_skipped(repo):
+    tree = repo.git("rev-parse", "HEAD^{tree}")
+    repo.git("tag", "tree-tag", tree)
+    names = [r.name for r in gitdata.list_refs(str(repo.path))]
+    assert "tree-tag" not in names
+
+
+def test_head_info(repo, empty_repo):
+    info = gitdata.head_info(str(repo.path))
+    assert info == {"sha": repo.shas["merge"], "ref": "refs/heads/main"}
+    repo.git("checkout", "-q", "--detach", repo.shas["m1"])
+    assert gitdata.head_info(str(repo.path)) == {"sha": repo.shas["m1"], "ref": None}
+    assert gitdata.head_info(str(empty_repo.path)) == {"sha": None, "ref": "refs/heads/main"}
+
+
+def test_log_all_scope(repo):
+    rows = read_log(repo.path)
+    shas = [r[0] for r in rows]
+    assert set(shas) == set(repo.shas.values())
+    assert shas.index(repo.shas["merge"]) < shas.index(repo.shas["f2"]) < shas.index(repo.shas["root"])
+    merge = rows[shas.index(repo.shas["merge"])]
+    assert merge[1].split() == [repo.shas["m2"], repo.shas["f2"]]
+    by_sha = {r[0]: r for r in rows}
+    assert by_sha[repo.shas["f1"]][4] == "Bob Écrivain"
+    assert by_sha[repo.shas["f2"]][6] == "feature work 2 ✓ ünïcode"
+    assert by_sha[repo.shas["m1"]][6] == "second on main"  # subject only
+
+
+def test_log_scopes(repo):
+    head = [r[0] for r in read_log(repo.path, scope="head")]
+    assert repo.shas["w1"] not in head and repo.shas["merge"] in head
+    local = [r[0] for r in read_log(repo.path, scope="local")]
+    assert repo.shas["w1"] in local
+    only = [r[0] for r in read_log(repo.path, scope="refs", refs=["refs/heads/feature/x"])]
+    assert only == [repo.shas["f2"], repo.shas["f1"], repo.shas["m1"], repo.shas["root"]]
+    capped = read_log(repo.path, max_count=2)
+    assert len(capped) == 2
+    topo = read_log(repo.path, order="topo")
+    assert len(topo) == len(repo.shas)
+
+
+def test_log_args_validation():
+    with pytest.raises(ValueError):
+        gitdata.log_args(order="random")
+    with pytest.raises(ValueError):
+        gitdata.log_args(scope="everything")
+    with pytest.raises(ValueError):
+        gitdata.log_args(scope="refs", refs=["--output=/tmp/x"])
+    assert gitdata.log_args(scope="head", has_head=False) == []
+    args = gitdata.log_args(scope="all", remotes=False, tags=False)
+    assert "--remotes" not in args and "--tags" not in args and args[-1] == "--"
+
+
+def test_log_empty_repo(empty_repo):
+    assert gitdata.log_args(has_head=False, scope="head") == []
+    args = gitdata.log_args(has_head=False)
+    proc = gitdata.start_log(str(empty_repo.path), args)
+    out, _ = proc.communicate()
+    assert out == b""
+
+
+def test_commit_details(repo):
+    d = gitdata.commit_details(str(repo.path), repo.shas["m1"])
+    assert d["message"] == "second on main\n\nA longer body.\nWith two lines."
+    assert d["parents"] == [repo.shas["root"]]
+    assert d["author"] == "Alice Example"
+    assert d["authorTime"] > 0
+    with pytest.raises(ValueError):
+        gitdata.commit_details(str(repo.path), "HEAD; rm -rf /")
+    with pytest.raises(gitdata.GitError):
+        gitdata.commit_details(str(repo.path), "deadbeef" * 5)
+
+
+def test_commit_files(repo):
+    root = gitdata.commit_files(str(repo.path), repo.shas["root"])
+    assert root["files"] == [{"added": 1, "deleted": 0, "path": "a.txt"}]
+    merge = gitdata.commit_files(str(repo.path), repo.shas["merge"])
+    assert merge["merge"] is True
+    assert {f["path"] for f in merge["files"]} == {"b.txt"}  # vs first parent
+
+
+def test_commit_files_rename_and_binary(repo):
+    repo.git("mv", "a.txt", "renamed.txt")
+    sha = repo.commit("rename + binary", {"img.bin": b"\x00\x01\x02" * 50})
+    files = {f["path"]: f for f in gitdata.commit_files(str(repo.path), sha)["files"]}
+    assert files["renamed.txt"]["from"] == "a.txt"
+    assert files["img.bin"]["added"] is None
+
+
+def test_parse_numstat_z():
+    data = b"1\t2\tsrc/x.py\x003\t0\t\x00old name.txt\x00new\tname.txt\x00-\t-\tbin\x00"
+    assert gitdata._parse_numstat_z(data) == [
+        {"added": 1, "deleted": 2, "path": "src/x.py"},
+        {"added": 3, "deleted": 0, "path": "new\tname.txt", "from": "old name.txt"},
+        {"added": None, "deleted": None, "path": "bin"},
+    ]
+
+
+def test_is_sha():
+    assert gitdata.is_sha("abcd")
+    assert gitdata.is_sha("A" * 40)
+    assert not gitdata.is_sha("abc")
+    assert not gitdata.is_sha("-abc")
+    assert not gitdata.is_sha("")
+    assert not gitdata.is_sha("g" * 40)
+
+
+def test_repo_signature_changes(repo):
+    before = gitdata.repo_signature(str(repo.path))
+    assert before == gitdata.repo_signature(str(repo.path))
+    repo.commit("another")
+    after = gitdata.repo_signature(str(repo.path))
+    assert after != before
+    repo.git("checkout", "-q", "wip")
+    switched = gitdata.repo_signature(str(repo.path))
+    assert switched != after  # branch switch counts
+    repo.git("update-ref", "refs/notes/other", repo.shas["root"])
+    assert gitdata.repo_signature(str(repo.path)) == switched  # refs we do not draw are ignored
+
+
+def test_signature_config_does_not_leak(repo):
+    # log.showSignature=true is set in the fixture; output must stay parseable
+    rows = read_log(repo.path)
+    assert all(len(r[0]) == 40 for r in rows)
+
+
+def test_git_missing(monkeypatch):
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError()))
+    with pytest.raises(gitdata.GitError, match="not found"):
+        gitdata.run_git(".", ["status"])

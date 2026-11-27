@@ -1,0 +1,507 @@
+"""Local HTTP server: serves the web UI and a small JSON/streaming API.
+
+Security model: the server binds to 127.0.0.1 only, every URL carries a
+random per-run token, and the Host header must be the loopback address
+(which blocks DNS-rebinding pages from talking to it).
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+import os
+import queue
+import re
+import secrets
+import select
+import socket
+import socketserver
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Dict, List, Optional, Set
+from urllib.parse import parse_qs, urlsplit
+
+from . import __version__, gitdata
+
+WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+STATIC = {
+    "": ("index.html", "text/html; charset=utf-8"),
+    "index.html": ("index.html", "text/html; charset=utf-8"),
+    "app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "layout.js": ("layout.js", "text/javascript; charset=utf-8"),
+    "style.css": ("style.css", "text/css; charset=utf-8"),
+    "favicon.svg": ("favicon.svg", "image/svg+xml"),
+}
+CSP = (
+    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'"
+)
+
+
+class Lifetime:
+    """Decides when the server should exit: after the last window closes.
+
+    Each open page holds one ``/api/events`` connection and, when it really
+    goes away (window closed, reload), sends a ``bye`` beacon. Once no page
+    is connected the server stops after ``grace_s`` (long enough for a
+    reload) if the last page said bye, or after ``idle_s`` if the connection
+    just dropped (a browser that discarded a background tab, or crashed).
+    If no page ever connects within ``startup_timeout_s`` it stops too.
+    ``auto_exit=False`` disables all of this (serve until Ctrl+C).
+    """
+
+    def __init__(self, auto_exit: bool = True, startup_timeout_s: float = 60.0, grace_s: float = 4.0,
+                 idle_s: float = 1800.0):
+        self.auto_exit = auto_exit
+        self.startup_timeout_s = startup_timeout_s
+        self.grace_s = grace_s
+        self.idle_s = idle_s
+        self._lock = threading.Lock()
+        self.clients = 0
+        self.ever_connected = False
+        self._since = time.monotonic()
+        self._byes: Set[str] = set()  # pages that announced they are leaving
+        self._last_page: Optional[str] = None
+        self._last_announced = False
+
+    def connect(self, page: str = "") -> None:
+        with self._lock:
+            self.clients += 1
+            self.ever_connected = True
+
+    def disconnect(self, page: str = "") -> None:
+        with self._lock:
+            self.clients -= 1
+            self._since = time.monotonic()
+            self._last_page = page
+            self._last_announced = page in self._byes
+            self._byes.discard(page)
+
+    def touch(self) -> None:
+        """Any authenticated request while no page is connected restarts the
+        countdown, so a reload whose first requests are slow is not cut off."""
+        with self._lock:
+            if self.clients <= 0:
+                self._since = time.monotonic()
+
+    def bye(self, page: str = "") -> None:
+        """A page is going away; the beacon may arrive before or after its disconnect."""
+        with self._lock:
+            if self.clients == 0 and page == self._last_page:
+                self._last_announced = True
+            elif len(self._byes) < 1000:
+                self._byes.add(page)
+
+    def should_exit(self, now: Optional[float] = None) -> bool:
+        if not self.auto_exit:
+            return False
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            if self.clients > 0:
+                return False
+            if not self.ever_connected:
+                limit = self.startup_timeout_s
+            elif self._last_announced:  # the last page said goodbye
+                limit = self.grace_s
+            else:
+                limit = self.idle_s
+            return now - self._since >= limit
+
+
+class Broadcaster:
+    """Fan-out of server-sent events to every open page."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._subs: List["queue.Queue[str]"] = []
+
+    def subscribe(self) -> "queue.Queue[str]":
+        q: "queue.Queue[str]" = queue.Queue()
+        with self._lock:
+            self._subs.append(q)
+        return q
+
+    def unsubscribe(self, q: "queue.Queue[str]") -> None:
+        with self._lock:
+            if q in self._subs:
+                self._subs.remove(q)
+
+    def publish(self, event: str, data: str) -> None:
+        msg = "event: %s\ndata: %s\n\n" % (event, data)
+        with self._lock:
+            for q in self._subs:
+                q.put(msg)
+
+
+class RepoWatcher(threading.Thread):
+    """Polls the refs while a page is open and announces changes."""
+
+    def __init__(self, repo: str, lifetime: Lifetime, events: Broadcaster, interval_s: float = 1.5):
+        super().__init__(name="gitgraph-watcher", daemon=True)
+        self.repo = repo
+        self.lifetime = lifetime
+        self.events = events
+        self.interval_s = interval_s
+        self.signature = gitdata.repo_signature(repo)
+        self._stop_event = threading.Event()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+    def current(self) -> str:
+        """Signature matching the repository right now.
+
+        With no page connected the poller is idle and its value may be old;
+        refreshing it then cannot hide a change from anybody.
+        """
+        if self.lifetime.clients <= 0:
+            self.signature = gitdata.repo_signature(self.repo)
+        return self.signature
+
+    def run(self) -> None:
+        while not self._stop_event.wait(self.interval_s):
+            if self.lifetime.clients <= 0:
+                continue
+            sig = gitdata.repo_signature(self.repo)
+            if sig != self.signature:
+                self.signature = sig
+                self.events.publish("refs", sig)
+
+
+class GitGraphServer(ThreadingHTTPServer):
+    daemon_threads = True
+    # On Windows SO_REUSEADDR lets another process bind the same port.
+    allow_reuse_address = os.name != "nt"
+
+    def __init__(self, repo: str, port: int = 0, auto_exit: bool = True, verbose: bool = False,
+                 default_order: str = "date", default_scope: str = "all",
+                 remotes: bool = True, tags: bool = True, max_count: int = 0,
+                 startup_timeout_s: float = 60.0, watch_interval_s: float = 1.5):
+        super().__init__(("127.0.0.1", port), Handler)
+        self.repo = repo
+        self.verbose = verbose
+        self.token = secrets.token_urlsafe(18)
+        # The browser is started with a one-time launch link instead of the
+        # token URL, because command lines are visible to other local users.
+        self.launch_code: Optional[str] = secrets.token_urlsafe(18)
+        self.port = self.server_address[1]
+        self.allowed_hosts = {"127.0.0.1:%d" % self.port, "localhost:%d" % self.port}
+        self.lifetime = Lifetime(auto_exit=auto_exit, startup_timeout_s=startup_timeout_s)
+        self.events = Broadcaster()
+        self.watcher = RepoWatcher(repo, self.lifetime, self.events, interval_s=watch_interval_s)
+        self.defaults = {
+            "order": default_order,
+            "scope": default_scope,
+            "remotes": remotes,
+            "tags": tags,
+            "maxCount": max_count,
+        }
+        self._static_cache: Dict[str, bytes] = {}
+        self._launch_lock = threading.Lock()
+        self.launch_file: Optional[str] = None  # private redirect page handed to the browser
+
+    def server_bind(self) -> None:
+        # HTTPServer.server_bind calls socket.getfqdn(), a reverse DNS lookup
+        # that can block for ~30 s on some machines. We only serve 127.0.0.1.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = int(port)
+
+    @property
+    def url(self) -> str:
+        return "http://127.0.0.1:%d/%s/" % (self.port, self.token)
+
+    @property
+    def launch_url(self) -> str:
+        return "http://127.0.0.1:%d/open/%s" % (self.port, self.launch_code)
+
+    def fresh_launch_url(self) -> str:
+        """A new one-time link (the previous one may have been used already)."""
+        with self._launch_lock:
+            self.launch_code = secrets.token_urlsafe(18)
+        return self.launch_url
+
+    def redeem_launch_code(self, code: str) -> bool:
+        with self._launch_lock:
+            if self.launch_code is None or not hmac.compare_digest(
+                    code.encode("utf-8", "surrogateescape"), self.launch_code.encode("ascii")):
+                return False
+            self.launch_code = None
+        self.forget_launch_file()
+        return True
+
+    def forget_launch_file(self) -> None:
+        path, self.launch_file = self.launch_file, None
+        if path:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    def static(self, name: str) -> bytes:
+        data = self._static_cache.get(name)
+        if data is None:
+            with open(os.path.join(WEB_DIR, name), "rb") as fh:
+                data = fh.read()
+            self._static_cache[name] = data
+        return data
+
+    def run(self) -> None:
+        """Serve until the lifetime policy (or Ctrl+C) says stop."""
+        self.watcher.start()
+
+        def watchdog() -> None:
+            while True:
+                time.sleep(0.5)
+                if self.lifetime.should_exit():
+                    self.shutdown()
+                    return
+
+        threading.Thread(target=watchdog, name="gitgraph-watchdog", daemon=True).start()
+        try:
+            self.serve_forever(poll_interval=0.25)
+        finally:
+            self.watcher.stop()
+            self.forget_launch_file()
+            self.server_close()
+
+
+_PAGE_RE = re.compile(r"^[A-Za-z0-9]{1,32}$")
+
+
+def _page_id(q: Dict[str, List[str]]) -> str:
+    value = (q.get("page") or [""])[-1]
+    return value if _PAGE_RE.match(value) else ""
+
+
+def _repo_name(path: str) -> str:
+    trimmed = path.rstrip("/\\")
+    name = os.path.basename(trimmed)
+    if name == ".git":  # started from inside a work tree's .git directory
+        name = os.path.basename(os.path.dirname(trimmed))
+    return name or path
+
+
+def _flag(q: Dict[str, List[str]], key: str, default: bool) -> bool:
+    vals = q.get(key)
+    if not vals:
+        return default
+    return vals[-1] not in ("0", "false", "no", "")
+
+
+class Handler(BaseHTTPRequestHandler):
+    server: GitGraphServer
+    server_version = "gitgraph/" + __version__
+    protocol_version = "HTTP/1.0"
+    timeout = 15  # for reading the request; idle connections must not pin threads
+
+    def parse_request(self) -> bool:
+        ok = super().parse_request()
+        # Responses may legitimately block for long (event stream, a paused
+        # history stream), so the read timeout ends with the request.
+        self.connection.settimeout(None)
+        return ok
+
+    def log_message(self, fmt: str, *args: object) -> None:  # noqa: D401 - stdlib signature
+        if self.server.verbose:
+            super().log_message(fmt, *args)
+
+    # ---- helpers -------------------------------------------------------
+    def _headers(self, status: int, ctype: str, length: Optional[int] = None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        if length is not None:
+            self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", CSP)
+        self.end_headers()
+
+    def _send(self, status: int, body: bytes, ctype: str) -> None:
+        self._headers(status, ctype, len(body))
+        try:
+            self.wfile.write(body)
+        except ConnectionError:  # broken pipe / reset / aborted (Windows)
+            pass
+
+    def _json(self, obj: object, status: int = 200) -> None:
+        self._send(status, json.dumps(obj, separators=(",", ":")).encode("utf-8"), "application/json")
+
+    def _error(self, status: int, message: str) -> None:
+        self._json({"error": message}, status)
+
+    # ---- routing -------------------------------------------------------
+    def do_GET(self) -> None:  # noqa: N802 - stdlib name
+        srv = self.server
+        if self.headers.get("Host", "") not in srv.allowed_hosts:
+            self._error(403, "forbidden host")
+            return
+        parts = urlsplit(self.path)
+        if parts.path.startswith("/open/"):
+            if srv.redeem_launch_code(parts.path[len("/open/"):]):
+                self.send_response(302)
+                self.send_header("Location", "/%s/" % srv.token)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.end_headers()
+            else:
+                self._error(404, "this launch link was already used; run gitgraph again")
+            return
+        prefix = "/%s/" % srv.token
+        if not parts.path.startswith(prefix):
+            self._error(404, "not found")
+            return
+        srv.lifetime.touch()
+        route = parts.path[len(prefix):]
+        q = parse_qs(parts.query)
+        try:
+            if route in STATIC:
+                fname, ctype = STATIC[route]
+                self._send(200, srv.static(fname), ctype)
+            elif route == "api/meta":
+                self._meta()
+            elif route == "api/log":
+                self._log(q)
+            elif route == "api/commit":
+                self._commit(q)
+            elif route == "api/files":
+                self._files(q)
+            elif route == "api/events":
+                self._events()
+            else:
+                self._error(404, "not found")
+        except ValueError as exc:
+            self._error(400, str(exc))
+        except gitdata.GitError as exc:
+            self._error(500, str(exc))
+        except ConnectionError:  # broken pipe / reset / aborted (Windows)
+            pass
+
+    def do_POST(self) -> None:  # noqa: N802 - stdlib name
+        srv = self.server
+        if self.headers.get("Host", "") not in srv.allowed_hosts:
+            self._error(403, "forbidden host")
+            return
+        parts = urlsplit(self.path)
+        if parts.path != "/%s/api/bye" % srv.token:
+            self._error(404, "not found")
+            return
+        srv.lifetime.bye(_page_id(parse_qs(parts.query)))
+        self._send(204, b"", "text/plain")
+
+    def _meta(self) -> None:
+        srv = self.server
+        refs = gitdata.list_refs(srv.repo)
+        self._json({
+            "version": __version__,
+            "repo": _repo_name(srv.repo),
+            "path": srv.repo,
+            "head": gitdata.head_info(srv.repo),
+            "refs": [r.to_json() for r in refs],
+            "defaults": srv.defaults,
+            "signature": srv.watcher.current(),
+        })
+
+    def _log(self, q: Dict[str, List[str]]) -> None:
+        srv = self.server
+        order = (q.get("order") or [srv.defaults["order"]])[-1]
+        scope = (q.get("scope") or [srv.defaults["scope"]])[-1]
+        wanted = q.get("ref") or []
+        if scope == "refs":
+            known = {r.full for r in gitdata.list_refs(srv.repo)}
+            bad = [r for r in wanted if r not in known]
+            if bad or not wanted:
+                raise ValueError("unknown ref: %s" % (bad[0] if bad else "(none)"))
+        try:
+            max_count = int((q.get("max") or [str(srv.defaults["maxCount"])])[-1])
+        except ValueError:
+            raise ValueError("bad max") from None
+        has_head = gitdata.head_info(srv.repo)["sha"] is not None
+        args = gitdata.log_args(
+            order=order,
+            scope=scope,
+            refs=wanted,
+            remotes=_flag(q, "remotes", bool(srv.defaults["remotes"])),
+            tags=_flag(q, "tags", bool(srv.defaults["tags"])),
+            has_head=has_head,
+            max_count=max(0, max_count),
+        )
+        if not args:
+            self._headers(200, "text/plain; charset=utf-8")
+            self.wfile.write(b"\x1eEND\t0\n")
+            return
+        try:
+            proc = gitdata.start_log(srv.repo, args)
+        except OSError as exc:
+            raise gitdata.GitError("cannot run git: %s" % exc) from exc
+        assert proc.stdout is not None
+        fd = proc.stdout.fileno()
+        sock = self.connection
+        try:
+            self._headers(200, "text/plain; charset=utf-8")
+            while True:
+                if os.name != "nt":
+                    # notice a client that went away even while git is still
+                    # walking history and has not written anything yet
+                    ready, _, _ = select.select([fd, sock], [], [], 1.0)
+                    if sock in ready and not sock.recv(4096):
+                        return
+                    if fd not in ready:
+                        continue
+                chunk = os.read(fd, 1 << 16)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+            rc = proc.wait()
+            self.wfile.write(b"\x1eEND\t%d\n" % rc)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            proc.stdout.close()
+
+    def _commit(self, q: Dict[str, List[str]]) -> None:
+        sha = (q.get("sha") or [""])[-1]
+        self._json(gitdata.commit_details(self.server.repo, sha))
+
+    def _files(self, q: Dict[str, List[str]]) -> None:
+        sha = (q.get("sha") or [""])[-1]
+        self._json(gitdata.commit_files(self.server.repo, sha))
+
+    def _events(self) -> None:
+        srv = self.server
+        self._headers(200, "text/event-stream")
+        sub = srv.events.subscribe()
+        page = _page_id(parse_qs(urlsplit(self.path).query))
+        srv.lifetime.connect(page)
+        sock: socket.socket = self.connection
+        last_ping = time.monotonic()
+        try:
+            self.wfile.write(b"retry: 1000\nevent: hello\ndata: %s\n\n" % srv.watcher.signature.encode())
+            while True:
+                # The page never sends anything after the request, so the socket
+                # becoming readable means EOF: the window was closed.
+                readable, _, _ = select.select([sock], [], [], 0.5)
+                if readable:
+                    try:
+                        if not sock.recv(4096):  # stray bytes are discarded
+                            return
+                    except OSError:
+                        return
+                try:
+                    msg = sub.get_nowait()
+                except queue.Empty:
+                    msg = None
+                if msg is not None:
+                    self.wfile.write(msg.encode("utf-8"))
+                elif time.monotonic() - last_ping > 15:
+                    self.wfile.write(b": ping\n\n")
+                    last_ping = time.monotonic()
+        except OSError:
+            return
+        finally:
+            srv.events.unsubscribe(sub)
+            srv.lifetime.disconnect(page)

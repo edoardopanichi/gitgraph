@@ -1,0 +1,146 @@
+# gitgraph
+
+An interactive, GitLab-style commit graph for **any** git repository, one command away.
+
+```sh
+cd any/repo
+gitgraph          # or: git graph
+```
+
+A window opens with the whole history: colored branch lanes, merge curves, branch and tag
+labels, a date column, and the full commit message when you hover a commit dot. It works the
+same for GitHub, GitLab or purely local repositories, because it only reads the local `.git`.
+
+## Features
+
+- **GitLab network-graph look, modernized**: one row per commit, colored lanes that keep
+  their color, smooth merge curves, a month/day column, avatars, branch / remote / tag pills.
+- **Hover a dot** for author, date, full SHA, refs and the complete commit message.
+- **Click a commit** for a details panel: full message, author and committer, parents and
+  children (clickable), changed files with `+/-` counts.
+- **Fast on big histories**: `git log` is streamed into the page, the layout is incremental and
+  only the visible rows are drawn. git/git (86k commits, 282 lanes) shows its first screen
+  right away and is fully laid out in about 2.5 s, most of it spent inside `git log` itself.
+  Beyond 200k commits the rest loads as you scroll.
+- **Live**: commit, fetch or switch branches in a terminal and the graph refreshes by itself,
+  keeping your position.
+- **Filters**: all branches and tags, local branches only, the current branch, or any single
+  branch, remote branch or tag. Toggle remotes and tags. Date order (like GitLab) or topological
+  order (fewer crossings).
+- **Search** commit subjects, authors, e-mails, SHA prefixes and ref names; `Enter` /
+  `Shift+Enter` to jump between matches.
+- **Keyboard**: `↑ ↓` / `j k` move, `Enter` details, `p` / `c` parent / child, `h` HEAD,
+  `y` copy SHA, `/` search, `← →` scroll the graph sideways, `?` all shortcuts.
+- Light and dark theme (follows the system, toggle in the toolbar).
+- **No dependencies**: just Python ≥ 3.8 and git. Opens a chromeless app window when Chrome,
+  Edge, Brave, Chromium or Vivaldi is installed, otherwise a normal browser tab.
+
+## Install
+
+With [pipx](https://pipx.pypa.io) (recommended for command line tools):
+
+```sh
+pipx install git+https://github.com/edoardopanichi/gitgraph.git
+```
+
+or with pip:
+
+```sh
+pip install git+https://github.com/edoardopanichi/gitgraph.git
+# from a clone:
+pip install .
+```
+
+This installs two commands, `gitgraph` and `git-graph`; git picks up the second one, so
+`git graph` works too.
+
+## Usage
+
+```text
+gitgraph [PATH] [options]
+
+PATH                     repository or any folder inside it (default: .)
+-o, --order {date,topo}  commit order (default: date, like GitLab)
+-s, --scope {all,local,head}
+                         refs to draw: all (default), local branches, or HEAD only
+--no-remotes             hide remote-tracking branches
+--no-tags                hide tags
+-n, --max-count N        show at most N commits
+--tab                    open a normal browser tab instead of an app window
+--no-open                only print the URL and serve until Ctrl+C
+-f, --foreground         stay attached to the terminal
+-p, --port PORT          port to listen on (default: random)
+--verbose                log HTTP requests (with --foreground)
+-v, --version            print the version
+```
+
+By default `gitgraph` returns to the prompt right away; a small background process serves the
+page and exits by itself a few seconds after you close the window. In `--tab` mode a tab whose
+connection drops without closing (for example one the browser put to sleep) keeps the server
+around for 30 minutes so the tab still works when you come back. With `--foreground` it stays
+in the terminal (Ctrl+C stops it).
+
+Environment variables:
+
+| Variable | Effect |
+| --- | --- |
+| `GITGRAPH_BROWSER` | Browser executable (name or path) to use for the app window. |
+| `GITGRAPH_STARTUP_TIMEOUT` | Seconds the background server waits for a window to connect (default 60). |
+
+Tip for very large repositories: `git commit-graph write --reachable` (or a recent `git gc`)
+makes the first screen appear much sooner.
+
+## Build and test
+
+```sh
+python -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+.venv/bin/pytest            # Python tests + the JavaScript layout tests (needs node)
+node --test tests/js        # JavaScript layout tests only
+```
+
+## Architecture
+
+```mermaid
+flowchart LR
+    CLI["gitgraph CLI<br/>cli.py"] -->|spawns, detached| SRV["local HTTP server<br/>server.py (127.0.0.1, random token)"]
+    CLI -->|opens| WIN["app window / tab<br/>(Chromium --app or default browser)"]
+    SRV -->|git log, for-each-ref, show, diff-tree| GIT[(git repository)]
+    WIN -->|GET api/log (streamed)| SRV
+    WIN -->|GET api/meta, api/commit, api/files| SRV
+    SRV -->|SSE api/events: repo changed| WIN
+    WIN --- LAY["layout.js<br/>incremental lane layout"]
+    WIN --- APP["app.js<br/>canvas graph + virtual rows"]
+```
+
+- `src/gitgraph/gitdata.py`: every git call; validates SHAs and ref names before they reach
+  git, and pins output-affecting config (`log.showSignature`, colors, encoding).
+- `src/gitgraph/server.py`: stdlib `ThreadingHTTPServer`. Binds to `127.0.0.1` only, every URL
+  carries a random token, the `Host` header must be loopback (blocks DNS rebinding), strict CSP.
+  The app window is started with the `file://` URL of a private (0600) page that forwards to a
+  one-time `/open/<code>` link, which redirects to the token URL; the page is deleted once used.
+  So neither the token nor the code shows up in a process listing. Browser tabs (`--tab`, or no
+  Chromium-family browser) and snap-packaged browsers on Linux get the one-time link directly:
+  another local user who grabs it from `ps` first would make your window show "link already
+  used".
+  Each open page holds one `api/events` connection and sends an `api/bye` beacon when it closes.
+  A watcher polls the refs every 1.5 s while a page is open and pushes `refs` events.
+- `src/gitgraph/web/layout.js`: assigns each commit a row and a column and each parent link an
+  edge `(child row/col, lane, parent row/col)`. Lanes never move sideways, so streaming more
+  commits never reshuffles what is on screen. A snapshot of running edges every 64 rows makes
+  "which edges cross rows a..b" a cheap query.
+- `src/gitgraph/web/app.js`: draws the graph and date column on a canvas and recycles a small
+  pool of DOM rows, so the cost of a frame does not depend on the size of the history.
+
+### API
+
+All routes live under `/<token>/`.
+
+| Route | Returns |
+| --- | --- |
+| `api/meta` | repository name and path, HEAD, refs, defaults from the command line |
+| `api/log?order=&scope=&ref=&remotes=&tags=&max=` | streamed `git log`: one commit per line, fields separated by `\x1f` (sha, parents, commit time, author time, author, e-mail, subject), ended by `\x1eEND\t<exit code>` |
+| `api/commit?sha=` | full message, author, committer and dates of one commit |
+| `api/files?sha=` | files changed against the first parent (`--numstat`, renames detected) |
+| `api/events` | server-sent events: `hello`, then `refs` whenever the refs change |
+| `POST api/bye` | the page is closing (lets the server exit right away) |

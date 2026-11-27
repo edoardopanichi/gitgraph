@@ -1,0 +1,200 @@
+import http.client
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.parse
+
+import pytest
+
+from gitgraph import __version__, browser, cli
+
+
+def test_parser_defaults():
+    args = cli.build_parser().parse_args([])
+    assert args.path == "." and args.order == "date" and args.scope == "all"
+    assert not args.foreground and not args.no_open
+
+
+def test_version(capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--version"])
+    assert exc.value.code == 0
+    assert capsys.readouterr().out.strip() == "gitgraph %s" % __version__
+
+
+def test_help_mentions_version(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["--help"])
+    assert "gitgraph %s" % __version__ in capsys.readouterr().out
+
+
+def test_port_is_validated(capsys):
+    for bad in ("70000", "-1", "http"):
+        with pytest.raises(SystemExit) as exc:
+            cli.build_parser().parse_args(["--port", bad])
+        assert exc.value.code == 2
+    assert cli.build_parser().parse_args(["--port", "8080"]).port == 8080
+
+
+def test_fallback_can_use_a_fresh_link(monkeypatch, tmp_path):
+    failing = tmp_path / "broken-browser.sh"
+    failing.write_text("#!/bin/sh\nexit 1\n")
+    failing.chmod(0o755)
+    opened = []
+    monkeypatch.setenv("GITGRAPH_BROWSER", str(failing))
+    monkeypatch.setattr(browser.webbrowser, "open", lambda url: opened.append(url) or True)
+    browser.open_ui("http://old/", "app", on_fallback=lambda: "http://fresh/")
+    deadline = time.time() + 5
+    while not opened and time.time() < deadline:
+        time.sleep(0.05)
+    assert opened == ["http://fresh/"]
+
+
+def test_not_a_repo(tmp_path, capsys):
+    assert cli.main([str(tmp_path)]) == 2
+    assert "gitgraph:" in capsys.readouterr().err
+
+
+def test_child_argv_roundtrip(repo):
+    args = cli.build_parser().parse_args([str(repo.path), "--order", "topo", "--no-tags", "-n", "50", "--tab"])
+    argv = cli._child_argv(args, str(repo.path))
+    assert argv[:3] == [sys.executable, "-m", "gitgraph"]
+    again = cli.build_parser().parse_args(argv[3:])
+    assert again.child and again.foreground and again.order == "topo"
+    assert again.no_tags and not again.no_remotes and again.max_count == 50 and again.tab
+
+
+def _env(**extra):
+    env = dict(os.environ)
+    env.update(extra)
+    return env
+
+
+def test_detached_launch_returns_and_child_exits(repo, tmp_path):
+    """`gitgraph` returns immediately; the background server stops on its own."""
+    fake_browser = tmp_path / "fake-browser.sh"
+    log = tmp_path / "browser.log"
+    fake_browser.write_text("#!/bin/sh\necho \"$@\" > %s\n" % log)
+    fake_browser.chmod(0o755)
+    t0 = time.monotonic()
+    out = subprocess.run(
+        [sys.executable, "-m", "gitgraph", str(repo.path)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
+        env=_env(GITGRAPH_BROWSER=str(fake_browser), GITGRAPH_STARTUP_TIMEOUT="1.5"),
+    )
+    assert out.returncode == 0, out.stderr
+    assert time.monotonic() - t0 < 10
+    url = re.search(r"http://127\.0\.0\.1:(\d+)/[\w-]+/", out.stdout.decode()).group(0)
+    port = int(url.split(":")[2].split("/")[0])
+    # the server is up and serving
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    conn.request("GET", url.split(str(port))[1] + "api/meta")
+    assert conn.getresponse().status == 200
+    conn.close()
+    # the fake browser was asked to open an app window on that URL
+    deadline = time.time() + 5
+    while not log.exists() and time.time() < deadline:
+        time.sleep(0.05)
+    launched = log.read_text()
+    # neither the token nor the one-time code appears on the command line:
+    # the browser gets a private file that forwards to the launch link
+    assert "/open/" not in launched and url not in launched
+    launch_path = re.search(r"--app=file://(\S+\.html)", launched).group(1)
+    launch_path = urllib.parse.unquote(launch_path)
+    assert os.stat(launch_path).st_mode & 0o777 == 0o600
+    assert "http://127.0.0.1:%d/open/" % port in open(launch_path).read()
+    # nobody connects to /api/events, so the server exits after the startup timeout
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        try:
+            socket_conn = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+            socket_conn.request("GET", "/")
+            socket_conn.getresponse().read()
+            socket_conn.close()
+            time.sleep(0.2)
+        except OSError:
+            break
+    else:
+        pytest.fail("background server did not exit")
+    assert not os.path.exists(launch_path)  # cleaned up on exit
+
+
+def test_foreground_no_open_prints_url(repo):
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "gitgraph", str(repo.path), "--no-open"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    )
+    try:
+        lines = [proc.stdout.readline().decode() for _ in range(2)]
+        assert lines[0].startswith("gitgraph: ")
+        assert re.search(r"http://127\.0\.0\.1:\d+/", lines[1])
+    finally:
+        proc.terminate()
+        proc.wait(10)
+
+
+def test_launch_file_is_private(monkeypatch, tmp_path):
+    monkeypatch.setattr(browser, "cache_dir", lambda: str(tmp_path))
+    path = browser.write_launch_file("http://127.0.0.1:1/open/abc?x=<b>")
+    assert os.stat(path).st_mode & 0o777 == 0o600
+    text = open(path).read()
+    assert "http://127.0.0.1:1/open/abc?x=&lt;b&gt;" in text and "<b>" not in text
+    assert browser.file_url(path).startswith("file://")
+
+
+def test_snap_detection(tmp_path, monkeypatch):
+    wrapper = tmp_path / "chromium-browser"
+    wrapper.write_text("#!/bin/sh\nexec /snap/bin/chromium \"$@\"\n")
+    assert browser._is_snap(str(wrapper))
+    plain = tmp_path / "chrome"
+    plain.write_bytes(b"\x7fELF" + b"\0" * 20000)
+    assert not browser._is_snap(str(plain))
+    monkeypatch.setattr(browser.sys, "platform", "linux")
+    monkeypatch.setattr(browser, "find_chromium", lambda: str(wrapper))
+    assert not browser.can_use_launch_file("app")
+    assert not browser.can_use_launch_file("tab")
+    monkeypatch.setattr(browser, "find_chromium", lambda: str(plain))
+    assert browser.can_use_launch_file("app")
+
+
+def test_app_window_argv():
+    argv = browser.app_window_argv("/bin/chrome", "http://127.0.0.1:1/t/")
+    assert argv[0] == "/bin/chrome"
+    assert "--app=http://127.0.0.1:1/t/" in argv
+    assert any(a.startswith("--user-data-dir=") and "gitgraph" in a for a in argv)
+
+
+def test_find_chromium_override(monkeypatch, tmp_path):
+    exe = tmp_path / "mybrowser"
+    exe.write_text("")
+    monkeypatch.setenv("GITGRAPH_BROWSER", str(exe))
+    assert browser.find_chromium() == str(exe)
+    monkeypatch.setenv("GITGRAPH_BROWSER", "definitely-not-a-browser-xyz")
+    assert browser.find_chromium() is None
+
+
+def test_open_ui_falls_back_to_tab(monkeypatch):
+    opened = []
+    monkeypatch.setattr(browser, "find_chromium", lambda: None)
+    monkeypatch.setattr(browser.webbrowser, "open", lambda url: opened.append(url) or True)
+    assert browser.open_ui("http://x/", "app") == ("tab", "browser tab")
+    assert opened == ["http://x/"]
+    monkeypatch.setattr(browser.webbrowser, "open", lambda url: False)
+    assert browser.open_ui("http://x/", "tab")[0] == "none"
+
+
+def test_failed_app_window_falls_back(monkeypatch, tmp_path):
+    failing = tmp_path / "broken-browser.sh"
+    failing.write_text("#!/bin/sh\nexit 3\n")
+    failing.chmod(0o755)
+    opened = []
+    monkeypatch.setenv("GITGRAPH_BROWSER", str(failing))
+    monkeypatch.setattr(browser.webbrowser, "open", lambda url: opened.append(url) or True)
+    kind, label = browser.open_ui("http://x/", "app")
+    assert kind == "app" and label.startswith("app window")
+    deadline = time.time() + 5
+    while not opened and time.time() < deadline:
+        time.sleep(0.05)
+    assert opened == ["http://x/"]

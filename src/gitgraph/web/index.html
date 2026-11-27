@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>gitgraph</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="toolbar">
+  <div class="brand" title="gitgraph">
+    <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 7.2v9.6M18 10.3c0 4.2-5.5 4.4-10.3 7.4"/><circle cx="6" cy="5" r="2.3"/><circle cx="6" cy="19" r="2.3"/><circle cx="18" cy="8" r="2.3"/></svg>
+    <div class="repo">
+      <span id="repo-name" class="repo-name">…</span>
+      <span id="repo-head" class="repo-head"></span>
+    </div>
+  </div>
+  <div class="controls">
+    <label class="select" title="Which refs to draw">
+      <select id="scope" aria-label="Refs to show"></select>
+    </label>
+    <div class="segmented" role="group" aria-label="Commit order">
+      <button type="button" data-order="date" title="Order by commit date (like GitLab)">Date</button>
+      <button type="button" data-order="topo" title="Topological order (fewer crossings)">Topo</button>
+    </div>
+    <button type="button" class="chip" id="toggle-remotes" aria-pressed="true" title="Show remote-tracking branches">Remotes</button>
+    <button type="button" class="chip" id="toggle-tags" aria-pressed="true" title="Show tags">Tags</button>
+  </div>
+  <div class="search">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <input id="search" type="search" placeholder="Search subject, author, SHA, ref…" autocomplete="off" spellcheck="false" aria-label="Search commits">
+    <span id="search-count" class="search-count"></span>
+    <button type="button" id="search-prev" class="icon-btn" title="Previous match (Shift+Enter)" aria-label="Previous match"><svg viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg></button>
+    <button type="button" id="search-next" class="icon-btn" title="Next match (Enter)" aria-label="Next match"><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+  </div>
+  <div class="right">
+    <span id="stats" class="stats"></span>
+    <button type="button" id="theme" class="icon-btn" title="Toggle light / dark" aria-label="Toggle theme"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/></svg></button>
+    <button type="button" id="help" class="icon-btn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5V14"/><path d="M12 17.5v.01"/></svg></button>
+  </div>
+</header>
+
+<main id="main">
+  <div id="viewport" class="viewport" tabindex="0" aria-label="Commit graph. Use arrow keys to move.">
+    <div id="spacer" class="spacer"></div>
+    <div id="stage" class="stage">
+      <canvas id="canvas"></canvas>
+      <div id="splitter" class="splitter" title="Drag to resize the graph"></div>
+      <div id="rows" class="rows"></div>
+    </div>
+  </div>
+  <aside id="details" class="details" hidden>
+    <div class="details-head">
+      <span class="details-title">Commit</span>
+      <button type="button" id="details-close" class="icon-btn" title="Close (Esc)" aria-label="Close details"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </div>
+    <div id="details-body" class="details-body"></div>
+  </aside>
+  <div id="empty" class="empty" hidden></div>
+  <div id="loading" class="loading"><div class="spinner"></div></div>
+</main>
+
+<div id="tooltip" class="tooltip" hidden></div>
+<div id="toast" class="toast" hidden></div>
+<div id="overlay" class="overlay" hidden>
+  <div class="help-card" role="dialog" aria-label="Keyboard shortcuts">
+    <h2>Keyboard shortcuts</h2>
+    <dl>
+      <dt><kbd>↑</kbd> <kbd>↓</kbd> / <kbd>k</kbd> <kbd>j</kbd></dt><dd>Previous / next commit</dd>
+      <dt><kbd>PgUp</kbd> <kbd>PgDn</kbd></dt><dd>Page up / down</dd>
+      <dt><kbd>Home</kbd> <kbd>End</kbd></dt><dd>Newest / oldest loaded commit</dd>
+      <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Scroll the graph sideways</dd>
+      <dt><kbd>Enter</kbd></dt><dd>Open / close commit details</dd>
+      <dt><kbd>p</kbd> / <kbd>c</kbd></dt><dd>Jump to first parent / nearest child</dd>
+      <dt><kbd>h</kbd></dt><dd>Jump to HEAD</dd>
+      <dt><kbd>y</kbd></dt><dd>Copy the commit SHA</dd>
+      <dt><kbd>/</kbd> or <kbd>⌘F</kbd></dt><dd>Search (<kbd>Enter</kbd> next, <kbd>⇧Enter</kbd> previous)</dd>
+      <dt><kbd>r</kbd></dt><dd>Reload from the repository</dd>
+      <dt><kbd>Esc</kbd></dt><dd>Close panels, clear search</dd>
+    </dl>
+    <p class="muted">Hover a commit dot for the full message. The view refreshes by itself when the repository changes.</p>
+  </div>
+</div>
+
+<script src="layout.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

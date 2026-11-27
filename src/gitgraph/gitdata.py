@@ -1,0 +1,305 @@
+"""Everything that talks to git.
+
+All git calls go through :func:`git_cmd` so that the same safety options
+(no pager, no signature output, UTF-8 output, no optional locks) apply
+everywhere. Inputs that reach the git command line are validated here:
+commit ids must be hex, ref names must come from ``git for-each-ref``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import subprocess
+from dataclasses import dataclass
+from typing import Dict, Iterable, List, Optional, Sequence
+
+#: One commit per line, fields separated by the ASCII unit separator.
+#: Fields: sha, parent shas, committer time, author time, author, email, subject.
+LOG_FIELDS = ("%H", "%P", "%ct", "%at", "%aN", "%aE", "%s")
+LOG_FORMAT = "%x1f".join(LOG_FIELDS)
+
+SHA_RE = re.compile(r"^[0-9a-fA-F]{4,64}$")
+ORDERS = ("date", "topo")
+MAX_FILES = 3000
+
+_GIT_ENV = {
+    "GIT_TERMINAL_PROMPT": "0",
+    "GIT_OPTIONAL_LOCKS": "0",
+    "GIT_PAGER": "cat",
+    "LC_ALL": "C",
+}
+# Config overrides that would otherwise change the machine-readable output.
+_GIT_CONFIG = (
+    "-c", "log.showSignature=false",
+    "-c", "color.ui=never",
+    "-c", "core.quotePath=false",
+)
+
+
+class GitError(RuntimeError):
+    """A git command failed; the message is git's stderr."""
+
+
+# Windows: the server runs detached (no console); without this flag every git
+# call would flash a console window.
+_POPEN_FLAGS = {"creationflags": 0x08000000} if os.name == "nt" else {}  # CREATE_NO_WINDOW
+
+
+def _env() -> Dict[str, str]:
+    env = dict(os.environ)
+    env.update(_GIT_ENV)
+    return env
+
+
+def git_cmd(repo: str, args: Sequence[str]) -> List[str]:
+    """Return the argv for running ``git args`` inside ``repo``."""
+    return ["git", "-C", repo, *_GIT_CONFIG, *args]
+
+
+def run_git(repo: str, args: Sequence[str], timeout_s: float = 30.0) -> bytes:
+    """Run git and return stdout; raise :class:`GitError` on failure."""
+    try:
+        proc = subprocess.run(
+            git_cmd(repo, args),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+            env=_env(),
+            timeout=timeout_s,
+            **_POPEN_FLAGS,
+        )
+    except FileNotFoundError as exc:
+        raise GitError("git executable not found on PATH") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise GitError("git %s timed out" % args[0]) from exc
+    if proc.returncode != 0:
+        msg = proc.stderr.decode("utf-8", "replace").strip()
+        raise GitError(msg or "git %s failed" % args[0])
+    return proc.stdout
+
+
+def find_repo(path: str) -> str:
+    """Return the work tree root (or the git dir of a bare repo) for ``path``."""
+    if not os.path.isdir(path):
+        raise GitError("not a directory: %s" % path)
+    out = run_git(path, ["rev-parse", "--is-bare-repository", "--absolute-git-dir"])
+    lines = out.decode("utf-8", "replace").splitlines()
+    if len(lines) >= 2 and lines[0].strip() == "true":
+        return lines[1].strip()
+    try:
+        top = run_git(path, ["rev-parse", "--show-toplevel"]).decode("utf-8", "replace").strip()
+    except GitError:
+        top = ""
+    if not top and len(lines) >= 2:
+        # run from inside the .git directory of a work tree: read it directly
+        return lines[1].strip()
+    if not top:
+        raise GitError("cannot find the repository root of %s" % path)
+    return top
+
+
+def is_sha(value: str) -> bool:
+    return bool(SHA_RE.match(value or ""))
+
+
+@dataclass
+class Ref:
+    name: str  # display name, e.g. "main", "origin/main", "v1.0"
+    full: str  # refs/heads/main
+    kind: str  # "head" | "remote" | "tag"
+    sha: str  # commit the ref points to (tags are peeled)
+
+    def to_json(self) -> Dict[str, str]:
+        return {"name": self.name, "full": self.full, "kind": self.kind, "sha": self.sha}
+
+
+_KIND_PREFIX = (
+    ("refs/heads/", "head"),
+    ("refs/remotes/", "remote"),
+    ("refs/tags/", "tag"),
+)
+
+
+def list_refs(repo: str) -> List[Ref]:
+    """Branches, remote branches and tags that point (after peeling) at commits."""
+    fmt = "%(objectname)%00%(*objectname)%00%(*objecttype)%00%(objecttype)%00%(refname)%00%(symref)"
+    out = run_git(repo, ["for-each-ref", "--format=" + fmt, "refs/heads", "refs/remotes", "refs/tags"])
+    refs: List[Ref] = []
+    for line in out.decode("utf-8", "replace").splitlines():
+        parts = line.split("\0")
+        if len(parts) != 6:
+            continue
+        obj, peeled, peeled_type, obj_type, full, symref = parts
+        if symref:  # e.g. refs/remotes/origin/HEAD
+            continue
+        sha, typ = (peeled, peeled_type) if peeled else (obj, obj_type)
+        if typ != "commit":
+            continue
+        for prefix, kind in _KIND_PREFIX:
+            if full.startswith(prefix):
+                refs.append(Ref(full[len(prefix):], full, kind, sha))
+                break
+    return refs
+
+
+def head_info(repo: str) -> Dict[str, Optional[str]]:
+    """Return ``{"sha": ..., "ref": "refs/heads/x" | None}``; sha is None when unborn."""
+    sha: Optional[str]
+    try:
+        sha = run_git(repo, ["rev-parse", "--verify", "-q", "HEAD^{commit}"]).decode().strip() or None
+    except GitError:
+        sha = None
+    try:
+        ref = run_git(repo, ["symbolic-ref", "-q", "HEAD"]).decode("utf-8", "replace").strip() or None
+    except GitError:
+        ref = None  # detached
+    return {"sha": sha, "ref": ref}
+
+
+def repo_signature(repo: str) -> str:
+    """A cheap fingerprint of the drawn refs and HEAD, used to detect repository changes."""
+    h = hashlib.sha1()
+    try:
+        # only the refs the graph draws: stash, notes etc. must not trigger reloads
+        h.update(run_git(repo, ["for-each-ref", "--format=%(objectname) %(refname)",
+                                "refs/heads", "refs/remotes", "refs/tags"], timeout_s=10))
+        info = head_info(repo)
+        h.update(("%s %s" % (info["sha"], info["ref"])).encode())
+    except (GitError, OSError) as exc:  # keep the watcher alive on transient errors
+        h.update(str(exc).encode())
+    return h.hexdigest()
+
+
+def log_args(
+    order: str = "date",
+    scope: str = "all",
+    refs: Iterable[str] = (),
+    remotes: bool = True,
+    tags: bool = True,
+    has_head: bool = True,
+    max_count: int = 0,
+) -> List[str]:
+    """Build ``git log`` arguments.
+
+    ``scope`` is ``all`` (branches + optional remotes/tags + HEAD), ``local``
+    (local branches + HEAD), ``head`` (HEAD only) or ``refs`` (the given full
+    ref names, which the caller must have validated).
+    """
+    if order not in ORDERS:
+        raise ValueError("bad order: %r" % order)
+    args = ["log", "--encoding=UTF-8", "--format=" + LOG_FORMAT, "--%s-order" % order]
+    if max_count > 0:
+        args.append("--max-count=%d" % max_count)
+    revs: List[str] = []
+    if scope in ("all", "local"):
+        revs.append("--branches")
+        if scope == "all" and remotes:
+            revs.append("--remotes")
+        if scope == "all" and tags:
+            revs.append("--tags")
+        if has_head:
+            revs.append("HEAD")
+    elif scope == "head":
+        if has_head:
+            revs.append("HEAD")
+    elif scope == "refs":
+        for r in refs:
+            if not r.startswith("refs/"):
+                raise ValueError("bad ref: %r" % r)
+            revs.append(r)
+    else:
+        raise ValueError("bad scope: %r" % scope)
+    if not revs:
+        return []
+    return args + revs + ["--"]
+
+
+def start_log(repo: str, args: Sequence[str]) -> "subprocess.Popen[bytes]":
+    """Start ``git log`` with stdout as a pipe (caller streams and reaps it)."""
+    return subprocess.Popen(
+        git_cmd(repo, args),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL,
+        env=_env(),
+        bufsize=0,
+        **_POPEN_FLAGS,
+    )
+
+
+_DETAIL_FIELDS = ("%H", "%P", "%aN", "%aE", "%at", "%cN", "%cE", "%ct", "%B")
+
+
+def commit_details(repo: str, sha: str) -> Dict[str, object]:
+    """Full metadata and message of one commit."""
+    if not is_sha(sha):
+        raise ValueError("bad commit id")
+    fmt = "%x00".join(_DETAIL_FIELDS)
+    out = run_git(repo, ["show", "-s", "--encoding=UTF-8", "--format=" + fmt, sha, "--"], timeout_s=15)
+    parts = out.decode("utf-8", "replace").split("\0")
+    if len(parts) != len(_DETAIL_FIELDS):
+        raise GitError("unexpected git show output")
+    full, parents, an, ae, at, cn, ce, ct, body = parts
+    return {
+        "sha": full,
+        "parents": parents.split(),
+        "author": an,
+        "email": ae,
+        "authorTime": int(at or 0),
+        "committer": cn,
+        "committerEmail": ce,
+        "commitTime": int(ct or 0),
+        "message": body.rstrip("\n"),
+    }
+
+
+def _parse_numstat_z(data: bytes) -> List[Dict[str, object]]:
+    """Parse ``--numstat -z`` output (renames use the 3-token form)."""
+    toks = data.split(b"\0")
+    files: List[Dict[str, object]] = []
+    i = 0
+    while i < len(toks):
+        tok = toks[i]
+        i += 1
+        if not tok:
+            continue
+        cols = tok.split(b"\t", 2)
+        if len(cols) != 3:
+            continue
+        added, deleted, path = cols
+        entry: Dict[str, object] = {
+            "added": None if added == b"-" else int(added),
+            "deleted": None if deleted == b"-" else int(deleted),
+        }
+        if path == b"":  # rename/copy: "A\tD\t\0src\0dst\0"
+            src = toks[i] if i < len(toks) else b""
+            dst = toks[i + 1] if i + 1 < len(toks) else b""
+            i += 2
+            entry["path"] = dst.decode("utf-8", "replace")
+            entry["from"] = src.decode("utf-8", "replace")
+        else:
+            entry["path"] = path.decode("utf-8", "replace")
+        files.append(entry)
+    return files
+
+
+def commit_files(repo: str, sha: str) -> Dict[str, object]:
+    """Files changed by ``sha`` compared to its first parent (or the empty tree)."""
+    if not is_sha(sha):
+        raise ValueError("bad commit id")
+    parents = run_git(repo, ["show", "-s", "--format=%P", sha, "--"], timeout_s=15).decode().split()
+    base = ["diff-tree", "-r", "-z", "--numstat", "-M", "--no-commit-id"]
+    if parents:
+        args = base + [parents[0], sha]
+    else:
+        args = base + ["--root", sha]
+    files = _parse_numstat_z(run_git(repo, args, timeout_s=60))
+    truncated = len(files) > MAX_FILES
+    return {
+        "files": files[:MAX_FILES],
+        "total": len(files),
+        "truncated": truncated,
+        "merge": len(parents) > 1,
+    }
