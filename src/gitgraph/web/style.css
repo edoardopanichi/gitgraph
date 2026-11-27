@@ -144,7 +144,7 @@ main { position: relative; flex: 1 1 auto; display: flex; min-height: 0; }
   flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center;
   font-size: 9.5px; font-weight: 700; letter-spacing: .02em; color: #fff; user-select: none;
 }
-.refs { display: flex; gap: 4px; flex: 0 1 auto; min-width: 0; max-width: 55%; overflow: hidden; }
+.refs { display: flex; gap: 4px; flex: 0 1 auto; min-width: 0; max-width: 50%; overflow: hidden; }
 .refs:empty { display: none; }
 .pill {
   display: inline-flex; align-items: center; gap: 4px; height: 19px; padding: 0 7px; border-radius: 999px;
@@ -159,7 +159,8 @@ main { position: relative; flex: 1 1 auto; display: flex; min-height: 0; }
 .pill.current { outline: 1.5px solid var(--c); outline-offset: 1.5px; margin: 0 2px; }
 .pill.detached { background: var(--fg); color: var(--bg); }
 .pill.more { background: var(--bg-hover); color: var(--fg-soft); }
-.subject { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* the subject gives way first; pills only shrink once they hit the refs cap */
+.subject { flex: 1 1 0%; min-width: 90px; overflow: hidden; text-overflow: ellipsis; }
 .row.merge .subject { color: var(--fg-soft); }
 .author { flex: 0 0 150px; overflow: hidden; text-overflow: ellipsis; color: var(--fg-soft); }
 .date { flex: 0 0 92px; color: var(--fg-muted); text-align: right; font-variant-numeric: tabular-nums; }
@@ -170,7 +171,7 @@ mark { background: color-mix(in srgb, #facc15 55%, transparent); color: inherit;
 
 /* ---------- details panel ---------- */
 .details {
-  flex: 0 0 440px; max-width: 50vw; border-left: 1px solid var(--border); background: var(--panel);
+  flex: 0 0 520px; max-width: 50vw; border-left: 1px solid var(--border); background: var(--panel);
   display: flex; flex-direction: column; min-height: 0;
 }
 .details[hidden] { display: none; }

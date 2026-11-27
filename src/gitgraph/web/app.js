@@ -52,7 +52,7 @@
     refsBySha: new Map(),
     loading: false, paused: false,
     loadStart: 0,
-    selected: -1, hoverRow: -1, hoverDot: -1,
+    selected: -1, hoverRow: -1, hoverDot: -1, revealRow: -1,
     userGraphW: null, graphX: 0, paneW: 120,
     query: '', matchPos: -1,
     theme: 'light', palette: PALETTE.light,
@@ -503,6 +503,7 @@
     syncSpacer();
     readScroll();
     computePane();
+    if (S.revealRow >= 0) { revealDot(S.revealRow); S.revealRow = -1; }
     drawCanvas();
     drawRows();
     resumeIfNeeded();
@@ -767,10 +768,16 @@
     if (center) { setTopPx(y - S.vh / 2 + ROW_H / 2); }
     else if (y < S.top) setTopPx(y);
     else if (y + ROW_H > S.top + S.vh) setTopPx(y + ROW_H - S.vh);
-    // keep the dot horizontally in view
+    S.revealRow = r; // horizontal reveal happens in render, once the pane width is known
+  }
+
+  // keep a commit's dot horizontally inside the graph pane
+  function revealDot(r) {
+    if (r < 0 || r >= D.n) return;
     var x = GRAPH_PAD + D.layout.col[r] * LANE_W;
     if (x - S.graphX < GRAPH_PAD) S.graphX = Math.max(0, x - GRAPH_PAD * 2);
     else if (x - S.graphX > S.paneW - GRAPH_PAD) S.graphX = x - S.paneW + GRAPH_PAD * 2;
+    computePane(); // clamps graphX
   }
 
   function select(r, opts) {
@@ -1353,5 +1360,12 @@
   });
 
   // test/debug hook (used by the automated UI checks)
-  window.__gitgraph = { state: S, select: select, selectSha: selectSha, showTooltip: showTooltip, X: X, Y: Y, render: render };
+  window.__gitgraph = {
+    state: S, select: select, selectSha: selectSha, showTooltip: showTooltip, X: X, Y: Y, render: render,
+    data: function () { return D; },
+    dot: function (r) { // client coordinates of a commit dot
+      var rect = stage.getBoundingClientRect();
+      return [rect.left + X(D.layout.col[r]), rect.top + Y(r)];
+    },
+  };
 })();

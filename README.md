@@ -11,6 +11,10 @@ A window opens with the whole history: colored branch lanes, merge curves, branc
 labels, a date column, and the full commit message when you hover a commit dot. It works the
 same for GitHub, GitLab or purely local repositories, because it only reads the local `.git`.
 
+![gitgraph, dark theme, hovering a merge commit](docs/screenshot-dark.png)
+
+![gitgraph, light theme, commit details panel](docs/screenshot-light.png)
+
 ## Features
 
 - **GitLab network-graph look, modernized**: one row per commit, colored lanes that keep
@@ -40,16 +44,19 @@ same for GitHub, GitLab or purely local repositories, because it only reads the 
 With [pipx](https://pipx.pypa.io) (recommended for command line tools):
 
 ```sh
-pipx install git+https://github.com/edoardopanichi/gitgraph.git
+pipx install git+ssh://git@github.com/edoardopanichi/gitgraph.git
 ```
 
 or with pip:
 
 ```sh
-pip install git+https://github.com/edoardopanichi/gitgraph.git
+pip install git+ssh://git@github.com/edoardopanichi/gitgraph.git
 # from a clone:
 pip install .
 ```
+
+(The repository is private, so the SSH URL is used; an `https://` URL works too with a
+credential helper or token.)
 
 This installs two commands, `gitgraph` and `git-graph`; git picks up the second one, so
 `git graph` works too.
