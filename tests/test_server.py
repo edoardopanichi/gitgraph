@@ -165,7 +165,10 @@ def test_events_announce_repo_changes(server, repo):
     assert server.lifetime.clients == 0  # closing the page is noticed quickly
 
 
-@pytest.mark.parametrize("threaded", [False, True])
+@pytest.mark.parametrize("threaded", [
+    pytest.param(False, marks=pytest.mark.skipif(os.name == "nt", reason="select() on pipes is POSIX only")),
+    True,
+])
 def test_pipe_reader(threaded):
     """Both strategies (select on POSIX, reader thread on Windows) behave alike."""
     from gitgraph.server import _PipeReader

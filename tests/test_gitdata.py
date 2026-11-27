@@ -1,4 +1,5 @@
 import os
+import stat
 import subprocess
 
 import pytest
@@ -196,6 +197,7 @@ def test_git_missing(monkeypatch):
         gitdata.run_git(".", ["status"])
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot have folder names ending in a space")
 def test_find_repo_folder_ending_in_space(make_repo):
     r = make_repo("trailing space ")
     r.commit("one")
@@ -226,7 +228,9 @@ def test_commit_files_without_file_contents(repo):
     """Partial clones: no line counts, but the changed paths are still listed."""
     sha = repo.commit("unique content", {"only-here.txt": "a unique blob 7f3c\n"})
     blob = repo.git("rev-parse", sha + ":only-here.txt")
-    os.remove(os.path.join(str(repo.path), ".git", "objects", blob[:2], blob[2:]))  # loose object
+    obj = os.path.join(str(repo.path), ".git", "objects", blob[:2], blob[2:])
+    os.chmod(obj, stat.S_IWRITE)  # git's object files are read-only (Windows refuses to delete them)
+    os.remove(obj)  # loose object
     os.remove(os.path.join(str(repo.path), "only-here.txt"))  # git would otherwise reuse the work tree copy
     res = gitdata.commit_files(str(repo.path), sha)
     assert res["limited"] is True
