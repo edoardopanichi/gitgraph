@@ -323,6 +323,6 @@ def test_old_or_tokenless_misses_are_asked_again(tmp_path):
     assert svc.get("kim@example.com", sha) is None and web.calls == []  # made with one: trusted
     meta = [n for n in os.listdir(svc.cache_dir) if n.endswith(".json")][0]
     with open(os.path.join(svc.cache_dir, meta), "w") as fh:
-        json.dump({"t": time.time(), "type": ""}, fh)  # a miss saved by gitgraph 1.1.0
+        json.dump({"t": time.time(), "type": ""}, fh)  # a miss saved by gitgraph 1.1.0 or older
     svc, web = service(tmp_path, GITLAB, routes, token="new-login")
     assert svc.get("kim@example.com", sha) is None and len(web.calls) == 1
