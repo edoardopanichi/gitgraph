@@ -13,7 +13,8 @@
   var MAX_SCROLL_PX = numParam('maxscroll', 15000000); // browsers cap element heights; beyond this we scale
   var EAGER_ROWS = numParam('eager', 200000); // stream eagerly up to here, then only when scrolled near the end
   var PREFETCH_ROWS = numParam('prefetch', 20000);
-  var MAX_PILLS = 3;
+  // how many ref pills fit next to a subject, by width of the rows column
+  function pillLimit() { var w = rowsEl.clientWidth; return w >= 1000 ? 3 : w >= 620 ? 2 : 1; }
 
   var PALETTE = {
     light: ['#e5484d', '#12a594', '#d6409f', '#3e63dd', '#f76b15', '#8e4ec6', '#30a46c', '#0090ff', '#c2881b', '#ab4aba'],
@@ -40,6 +41,10 @@
   var emptyEl = $('empty');
   var toastEl = $('toast');
   var overlay = $('overlay');
+
+  // Shortcut labels: Cmd on macOS, Ctrl elsewhere.
+  var isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  document.querySelectorAll('.mod-f').forEach(function (el) { el.textContent = isMac ? '⌘F' : 'Ctrl+F'; });
 
   // Put the sticky stage before the spacer so it stays in view while scrolling.
   viewport.insertBefore(stage, spacer);
@@ -693,11 +698,12 @@
     if (!refs || !refs.length) return '';
     var head = S.meta.head;
     var html = '';
-    var shown = limit ? refs.slice(0, limit) : refs;
+    var shown = limit == null ? refs : refs.slice(0, limit); // no limit: details and tooltip
     if (head.sha === sha && !head.ref) html += '<span class="pill detached" title="Detached HEAD">HEAD</span>';
     for (var i = 0; i < shown.length; i++) {
       var ref = shown[i];
-      var cls = 'pill ' + ref.kind;
+      // short names never shrink; long ones give way first
+      var cls = 'pill ' + ref.kind + (ref.name.length <= 14 ? ' short' : '');
       var style = '';
       var icon;
       if (ref.kind === 'head') {
@@ -713,7 +719,7 @@
         (head.ref === ref.full ? ' (HEAD)' : '');
       html += '<span class="' + cls + '"' + style + ' title="' + esc(title) + '">' + icon + '<span>' + esc(ref.name) + '</span></span>';
     }
-    if (limit && refs.length > limit) {
+    if (limit != null && refs.length > limit) {
       html += '<span class="pill more" title="' + esc(refs.slice(limit).map(function (r) { return r.name; }).join('\n')) +
         '">+' + (refs.length - limit) + '</span>';
     }
@@ -725,7 +731,7 @@
     var color = S.palette[D.layout.color[r] % S.palette.length];
     var q = S.query;
     return avatarHtml(D.author[r], D.email[r]) +
-      '<span class="refs">' + refPills(sha, color, MAX_PILLS) + '</span>' +
+      '<span class="refs">' + refPills(sha, color, S.pillLimit) + '</span>' +
       '<span class="subject">' + highlight(D.subj[r], q) + '</span>' +
       '<span class="author">' + highlight(D.author[r], q) + '</span>' +
       '<span class="date" title="' + esc(absTime(D.at[r])) + '">' + esc(relTime(D.at[r])) + '</span>' +
@@ -743,7 +749,8 @@
       rowsEl.appendChild(el);
       rowPool.push(el);
     }
-    var styleKey = S.query + '|' + S.theme;
+    S.pillLimit = pillLimit();
+    var styleKey = S.query + '|' + S.theme + '|' + S.pillLimit;
     for (var k = 0; k < rowPool.length; k++) {
       var el2 = rowPool[k];
       if (k >= count) { if (el2.style.display !== 'none') el2.style.display = 'none'; continue; }
@@ -846,7 +853,7 @@
     var color = S.palette[D.layout.color[r] % S.palette.length];
     detailsBody.innerHTML =
       '<h2>' + esc(D.subj[r]) + '</h2>' +
-      '<div class="refs-line">' + refPills(sha, color, 0) + '</div>' +
+      '<div class="refs-line">' + refPills(sha, color) + '</div>' +
       '<pre class="message muted">Loading…</pre>' +
       '<dl class="meta">' +
       '<dt>Commit</dt><dd><div class="shabox">' + esc(sha) + ' <button type="button" class="copy" data-copy="' + esc(sha) + '">Copy</button></div></dd>' +
@@ -872,7 +879,7 @@
     if (details.hidden || details.dataset.sha !== sha) return;
     var color = S.palette[D.layout.color[r] % S.palette.length];
     var refsLine = detailsBody.querySelector('.refs-line');
-    if (refsLine) refsLine.innerHTML = refPills(sha, color, 0);
+    if (refsLine) refsLine.innerHTML = refPills(sha, color);
     var kids = detailsBody.querySelector('.children');
     if (kids) kids.innerHTML = shaLinks(childrenOf(r).map(function (i) { return D.shas[i]; }));
   }
@@ -950,7 +957,7 @@
     tipRow = r;
     var sha = D.shas[r];
     var color = S.palette[D.layout.color[r] % S.palette.length];
-    var pills = refPills(sha, color, 0);
+    var pills = refPills(sha, color);
     tooltip.innerHTML =
       '<div class="tt-head">' + avatarHtml(D.author[r], D.email[r]) +
       '<div><div class="tt-name">' + esc(D.author[r]) + '</div>' +

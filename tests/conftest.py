@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -67,6 +68,21 @@ def _init(tmp_path: Path, name: str, bare: bool = False) -> Repo:
         repo.git("config", "commit.gpgsign", "false")
         repo.git("config", "log.showSignature", "true")  # must not leak into output
     return repo
+
+
+def make_program(folder: Path, name: str, python_code: str) -> Path:
+    """An executable that runs ``python_code`` with this interpreter, on any OS
+    (a .cmd wrapper on Windows, a shell wrapper elsewhere)."""
+    script = folder / (name + ".py")
+    script.write_text(python_code, encoding="utf-8")
+    if os.name == "nt":
+        exe = folder / (name + ".cmd")
+        exe.write_text('@"%s" "%s" %%*\r\n' % (sys.executable, script), encoding="utf-8")
+    else:
+        exe = folder / name
+        exe.write_text('#!/bin/sh\nexec "%s" "%s" "$@"\n' % (sys.executable, script), encoding="utf-8")
+        exe.chmod(0o755)
+    return exe
 
 
 @pytest.fixture

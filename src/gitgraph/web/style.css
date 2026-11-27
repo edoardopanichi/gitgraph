@@ -132,7 +132,7 @@ main { position: relative; flex: 1 1 auto; display: flex; min-height: 0; }
 }
 .splitter::after { content: ""; position: absolute; top: 0; bottom: 0; left: 4px; width: 1px; background: var(--border); }
 .splitter:hover::after, .splitter.dragging::after { background: var(--accent); width: 2px; left: 3.5px; }
-.rows { position: absolute; top: 0; right: 0; bottom: 0; overflow: hidden; }
+.rows { position: absolute; top: 0; right: 0; bottom: 0; overflow: hidden; container-type: inline-size; container-name: rows; }
 .row {
   position: absolute; left: 0; right: 0; height: var(--row-h); display: flex; align-items: center; gap: 8px;
   padding: 0 14px 0 10px; cursor: default; white-space: nowrap;
@@ -144,13 +144,14 @@ main { position: relative; flex: 1 1 auto; display: flex; min-height: 0; }
   flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center;
   font-size: 9.5px; font-weight: 700; letter-spacing: .02em; color: #fff; user-select: none;
 }
-.refs { display: flex; gap: 4px; flex: 0 1 auto; min-width: 0; max-width: 50%; overflow: hidden; }
+.refs { display: flex; gap: 4px; flex: 0 0 auto; min-width: 0; max-width: 50%; overflow: hidden; }
 .refs:empty { display: none; }
 .pill {
   display: inline-flex; align-items: center; gap: 4px; height: 19px; padding: 0 7px; border-radius: 999px;
-  font: 600 11px/1 var(--sans); white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis;
-  border: 1px solid transparent; flex: 0 1 auto; min-width: 28px;
+  font: 600 11px/1 var(--sans); white-space: nowrap; max-width: 190px; overflow: hidden; text-overflow: ellipsis;
+  border: 1px solid transparent; flex: 0 1 auto; min-width: 64px; /* icon + a few letters + ellipsis */
 }
+.pill.short, .pill.more, .pill.detached { flex-shrink: 0; min-width: 0; }
 .pill svg { width: 11px; height: 11px; flex: none; stroke-width: 2.4; }
 .pill span { overflow: hidden; text-overflow: ellipsis; line-height: 17px; }
 .pill.head { color: #fff; background: var(--c); }
@@ -166,12 +167,14 @@ main { position: relative; flex: 1 1 auto; display: flex; min-height: 0; }
 .date { flex: 0 0 92px; color: var(--fg-muted); text-align: right; font-variant-numeric: tabular-nums; }
 .sha { flex: 0 0 62px; color: var(--fg-muted); font-family: var(--mono); font-size: 12px; text-align: right; }
 mark { background: color-mix(in srgb, #facc15 55%, transparent); color: inherit; border-radius: 2px; padding: 0 1px; }
-@media (max-width: 1000px) { .author { display: none; } }
-@media (max-width: 760px) { .date { display: none; } }
+/* columns follow the width of the commit list itself (it shrinks when the details panel opens) */
+@container rows (max-width: 760px) { .author { display: none; } }
+@container rows (max-width: 520px) { .date { display: none; } }
+@container rows (max-width: 360px) { .sha { display: none; } }
 
 /* ---------- details panel ---------- */
 .details {
-  flex: 0 0 520px; max-width: 50vw; border-left: 1px solid var(--border); background: var(--panel);
+  flex: 0 0 clamp(320px, 38vw, 520px); max-width: 50vw; border-left: 1px solid var(--border); background: var(--panel);
   display: flex; flex-direction: column; min-height: 0;
 }
 .details[hidden] { display: none; }

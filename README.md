@@ -1,5 +1,7 @@
 # gitgraph
 
+[![CI](https://github.com/edoardopanichi/gitgraph/actions/workflows/ci.yml/badge.svg)](https://github.com/edoardopanichi/gitgraph/actions/workflows/ci.yml)
+
 An interactive, GitLab-style commit graph for **any** git repository, one command away.
 
 ```sh
@@ -38,6 +40,17 @@ same for GitHub, GitLab or purely local repositories, because it only reads the 
 - Light and dark theme (follows the system, toggle in the toolbar).
 - **No dependencies**: just Python ≥ 3.8 and git. Opens a chromeless app window when Chrome,
   Edge, Brave, Chromium or Vivaldi is installed, otherwise a normal browser tab.
+
+## Platforms
+
+Windows, Linux and macOS, with Python 3.8+ and git 2.24+. CI runs the whole test suite on all
+three (Python 3.9 and 3.13), including a UI suite that drives headless Chrome through every feature.
+
+| | App window | Notes |
+| --- | --- | --- |
+| macOS | Chrome, Edge, Brave, Chromium, Vivaldi | otherwise the default browser |
+| Windows | Edge (always present), Chrome, Brave | git calls run without console windows |
+| Linux | google-chrome, chromium, microsoft-edge, brave, vivaldi | snap browsers get the one-time link instead of the private launch file |
 
 ## Install
 
@@ -102,9 +115,18 @@ makes the first screen appear much sooner.
 ```sh
 python -m venv .venv
 .venv/bin/pip install -e ".[dev]"
-.venv/bin/pytest            # Python tests + the JavaScript layout tests (needs node)
+.venv/bin/pytest            # everything below
 node --test tests/js        # JavaScript layout tests only
 ```
+
+- `tests/test_gitdata.py`, `test_server.py`, `test_cli.py`: git access, HTTP API, security
+  checks, server lifetime, detached launch.
+- `tests/js/`: layout invariants on hundreds of randomized histories (needs Node.js).
+- `tests/test_ui.py`: drives headless Chrome (needs Node.js >= 20 and a Chromium browser)
+  through load, hover, details, search, help, theme, keyboard and filters at three window sizes,
+  and runs a layout audit (`tests/e2e/audit.js`) after each step: text cut off without an
+  ellipsis, controls overlapping, rows not centred, popups outside the window. Set
+  `GITGRAPH_SHOTS=<dir>` to keep the screenshots; CI uploads them as artifacts.
 
 ## Architecture
 

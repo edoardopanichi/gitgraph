@@ -172,8 +172,20 @@ def serve(args: argparse.Namespace, repo: str) -> int:
     return 0
 
 
+def _safe_console() -> None:
+    """Never crash on printing a path the console encoding can't show
+    (e.g. a Windows console with a legacy code page)."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")  # type: ignore[union-attr]
+        except (AttributeError, ValueError):
+            pass
+
+
 def main(argv: Optional[List[str]] = None) -> int:
+    _safe_console()
     prog = os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else "gitgraph"
+    prog = os.path.splitext(prog)[0]  # gitgraph.exe on Windows
     if prog not in ("gitgraph", "git-graph"):
         prog = "gitgraph"
     args = build_parser(prog).parse_args(argv)

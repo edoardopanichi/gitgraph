@@ -5,9 +5,11 @@ import subprocess
 import sys
 import time
 import urllib.parse
+import urllib.request
 
 import pytest
 
+from conftest import make_program
 from gitgraph import __version__, browser, cli
 
 
@@ -39,9 +41,7 @@ def test_port_is_validated(capsys):
 
 
 def test_fallback_can_use_a_fresh_link(monkeypatch, tmp_path):
-    failing = tmp_path / "broken-browser.sh"
-    failing.write_text("#!/bin/sh\nexit 1\n")
-    failing.chmod(0o755)
+    failing = make_program(tmp_path, "broken-browser", "import sys\nsys.exit(1)\n")
     opened = []
     monkeypatch.setenv("GITGRAPH_BROWSER", str(failing))
     monkeypatch.setattr(browser.webbrowser, "open", lambda url: opened.append(url) or True)
@@ -74,10 +74,11 @@ def _env(**extra):
 
 def test_detached_launch_returns_and_child_exits(repo, tmp_path):
     """`gitgraph` returns immediately; the background server stops on its own."""
-    fake_browser = tmp_path / "fake-browser.sh"
     log = tmp_path / "browser.log"
-    fake_browser.write_text("#!/bin/sh\necho \"$@\" > %s\n" % log)
-    fake_browser.chmod(0o755)
+    fake_browser = make_program(
+        tmp_path, "fake-browser",
+        "import sys\nopen(%r, 'w').write(' '.join(sys.argv[1:]))\n" % str(log),
+    )
     t0 = time.monotonic()
     out = subprocess.run(
         [sys.executable, "-m", "gitgraph", str(repo.path)],
@@ -101,9 +102,10 @@ def test_detached_launch_returns_and_child_exits(repo, tmp_path):
     # neither the token nor the one-time code appears on the command line:
     # the browser gets a private file that forwards to the launch link
     assert "/open/" not in launched and url not in launched
-    launch_path = re.search(r"--app=file://(\S+\.html)", launched).group(1)
-    launch_path = urllib.parse.unquote(launch_path)
-    assert os.stat(launch_path).st_mode & 0o777 == 0o600
+    launch_url = re.search(r"--app=(file:\S+\.html)", launched).group(1)
+    launch_path = urllib.request.url2pathname(urllib.parse.urlsplit(launch_url).path)
+    if os.name != "nt":  # POSIX permissions; on Windows the file lives in the user's profile
+        assert os.stat(launch_path).st_mode & 0o777 == 0o600
     assert "http://127.0.0.1:%d/open/" % port in open(launch_path).read()
     # nobody connects to /api/events, so the server exits after the startup timeout
     deadline = time.time() + 10
@@ -138,7 +140,8 @@ def test_foreground_no_open_prints_url(repo):
 def test_launch_file_is_private(monkeypatch, tmp_path):
     monkeypatch.setattr(browser, "cache_dir", lambda: str(tmp_path))
     path = browser.write_launch_file("http://127.0.0.1:1/open/abc?x=<b>")
-    assert os.stat(path).st_mode & 0o777 == 0o600
+    if os.name != "nt":
+        assert os.stat(path).st_mode & 0o777 == 0o600
     text = open(path).read()
     assert "http://127.0.0.1:1/open/abc?x=&lt;b&gt;" in text and "<b>" not in text
     assert browser.file_url(path).startswith("file://")
@@ -186,9 +189,7 @@ def test_open_ui_falls_back_to_tab(monkeypatch):
 
 
 def test_failed_app_window_falls_back(monkeypatch, tmp_path):
-    failing = tmp_path / "broken-browser.sh"
-    failing.write_text("#!/bin/sh\nexit 3\n")
-    failing.chmod(0o755)
+    failing = make_program(tmp_path, "broken-browser", "import sys\nsys.exit(3)\n")
     opened = []
     monkeypatch.setenv("GITGRAPH_BROWSER", str(failing))
     monkeypatch.setattr(browser.webbrowser, "open", lambda url: opened.append(url) or True)

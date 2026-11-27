@@ -86,18 +86,20 @@ def find_repo(path: str) -> str:
         raise GitError("not a directory: %s" % path)
     out = run_git(path, ["rev-parse", "--is-bare-repository", "--absolute-git-dir"])
     lines = out.decode("utf-8", "replace").splitlines()
-    if len(lines) >= 2 and lines[0].strip() == "true":
-        return lines[1].strip()
+    git_dir = os.path.normpath(lines[1].strip()) if len(lines) >= 2 else ""
+    if lines and lines[0].strip() == "true" and git_dir:
+        return git_dir
     try:
         top = run_git(path, ["rev-parse", "--show-toplevel"]).decode("utf-8", "replace").strip()
     except GitError:
         top = ""
-    if not top and len(lines) >= 2:
+    if not top and git_dir:
         # run from inside the .git directory of a work tree: read it directly
-        return lines[1].strip()
+        return git_dir
     if not top:
         raise GitError("cannot find the repository root of %s" % path)
-    return top
+    # git prints C:/x/y on Windows; use the platform's separators
+    return os.path.normpath(top)
 
 
 def is_sha(value: str) -> bool:
