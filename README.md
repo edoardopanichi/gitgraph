@@ -44,7 +44,7 @@ same for GitHub, GitLab or purely local repositories, because it only reads the 
 ## Platforms
 
 Windows, Linux and macOS, with Python 3.8+ and git 2.24+. CI runs the whole test suite on all
-three (Python 3.9 and 3.13), including a UI suite that drives headless Chrome through every feature.
+three (oldest available Python, 3.9 or 3.10, and 3.13), including a UI suite that drives headless Chrome through every feature.
 
 | | App window | Notes |
 | --- | --- | --- |
@@ -116,7 +116,7 @@ makes the first screen appear much sooner.
 python -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 .venv/bin/pytest            # everything below
-node --test tests/js        # JavaScript layout tests only
+node --test tests/js/*.test.js   # JavaScript layout tests only
 ```
 
 - `tests/test_gitdata.py`, `test_server.py`, `test_cli.py`: git access, HTTP API, security
