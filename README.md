@@ -16,6 +16,8 @@ and never runs git commands against a remote (in partial clones it lists changed
 counts rather than downloading file contents; with git older than 2.44 git itself may still fetch
 them). The only network access is for author pictures, see below.
 
+![gitgraph demo: from the terminal to the graph](docs/demo.gif)
+
 ![gitgraph, dark theme, hovering a merge commit](docs/screenshot-dark.png)
 
 ![gitgraph, light theme, commit details panel](docs/screenshot-light.png)
