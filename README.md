@@ -153,7 +153,8 @@ authors' profile pictures. Nothing to configure:
   repositories).
 - GitLab: GitLab is asked who wrote each author's commit, so the commit email is matched
   against all of the user's verified emails, like on GitLab's own pages. The commit asked about
-  is the author's newest *pushed* commit (GitLab can't know local-only commits). Public projects need
+  is the author's newest *pushed* commit (GitLab can't know local-only commits); your own
+  picture comes straight from your GitLab profile (any verified email). Public projects need
   nothing. **Private projects need a token** (an SSH key is not enough: it only works for git,
   not for GitLab's API): `GITLAB_TOKEN` with the `read_api` scope, or a `glab auth login` for
   that server, are used when already there (`GITLAB_TOKEN` only when `GITLAB_HOST` is unset or

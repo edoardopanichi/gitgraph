@@ -61,6 +61,11 @@ GITHUB = {"kind": "github", "base": "https://api.github.com", "path": "acme/app"
 GITLAB = {"kind": "gitlab", "base": "https://gitlab.example.org", "path": "group/app"}
 
 
+def lookups(web):
+    """The requests about authors (without the one-off "who owns the token" ones)."""
+    return [(u, h, b) for (u, h), b in zip(web.calls, web.bodies) if "/api/v4/user" not in u]
+
+
 def service(tmp_path, host, routes, **kw):
     web = FakeWeb(routes)
     return avatars.AvatarService(host, str(tmp_path), token=kw.pop("token", ""), opener=web, **kw), web
@@ -153,9 +158,9 @@ def test_gitlab_finds_the_author_of_the_commit(tmp_path):
         "https://gitlab.example.org/uploads/": (png(), "image/png"),
     }, token="gl-t0ken")
     assert svc.get("private-commit-email@example.com", sha)[1] == "image/png"
-    query = json.loads(web.bodies[0].decode("utf-8"))
+    query = json.loads(lookups(web)[0][2].decode("utf-8"))
     assert query["variables"] == {"project": "group/app", "sha": sha}
-    assert [u for u, _ in web.calls] == [GRAPHQL, "https://gitlab.example.org/uploads/-/system/user/avatar/3/me.png"]
+    assert [u for u, _, _ in lookups(web)] == [GRAPHQL, "https://gitlab.example.org/uploads/-/system/user/avatar/3/me.png"]
     assert all(h.get("Authorization") == "Bearer gl-t0ken" for _, h in web.calls)  # same server only
 
 
@@ -186,10 +191,11 @@ def test_gitlab_rejected_token_is_dropped(tmp_path):
         "https://gitlab.example.org/api/v4/avatar": (json.dumps({"avatar_url": None}).encode(), "application/json"),
     }, token="expired")
     assert svc.get("hal@example.com", "2" * 40) is None
-    assert web.calls[0][1].get("Authorization") == "Bearer expired"
-    assert "Authorization" not in web.calls[1][1]  # the email lookup ran without it
+    calls = lookups(web)
+    assert calls[0][1].get("Authorization") == "Bearer expired"
+    assert "Authorization" not in calls[1][1]  # the email lookup ran without it
     assert svc.get("ida@example.com", "3" * 40) is None
-    assert "Authorization" not in web.calls[2][1]  # and so does everything after
+    assert "Authorization" not in lookups(web)[2][1]  # and so does everything after
 
 
 def test_gitlab_empty_commit_is_not_taken_for_another(tmp_path):
@@ -256,6 +262,35 @@ def test_network_trouble_asks_again_later(tmp_path, monkeypatch):
     assert svc.retry_after("lee@example.com") == 0
     svc.get("lee@example.com")
     assert len(web.calls) > calls
+
+
+def test_gitlab_token_owner_gets_their_own_picture(tmp_path):
+    # e.g. your newest commits are not pushed yet: GitLab cannot name their author
+    svc, web = service(tmp_path, GITLAB, {
+        "https://gitlab.example.org/api/v4/user/emails": (json.dumps([
+            {"email": "Me@Old-Job.example", "confirmed_at": "2020-01-01"},
+            {"email": "unverified@example.com", "confirmed_at": None}]).encode(), "application/json"),
+        "https://gitlab.example.org/api/v4/user": (json.dumps({
+            "email": "me@example.com", "commit_email": None, "public_email": "",
+            "avatar_url": "https://gitlab.example.org/uploads/-/system/user/avatar/1/me.png"}).encode(),
+            "application/json"),
+        "https://gitlab.example.org/uploads/": (png(), "image/png"),
+        GRAPHQL: lambda q: commit_answer("", project=False),
+        "https://gitlab.example.org/api/v4/avatar": (json.dumps({"avatar_url": None}).encode(), "application/json"),
+    }, token="gl-t0ken")
+    assert svc.get("ME@example.com", "6" * 40)[1] == "image/png"
+    assert svc.get("me@old-job.example", "7" * 40)[1] == "image/png"
+    assert not any(u == GRAPHQL for u, _ in web.calls)  # no commit lookup needed for you
+    assert svc.get("unverified@example.com", "8" * 40) is None
+    assert sum(u.endswith("/api/v4/user") for u, _ in web.calls) == 1  # asked once
+
+
+def test_gitlab_without_token_does_not_ask_who_you_are(tmp_path):
+    svc, web = service(tmp_path, GITLAB, {
+        GRAPHQL: lambda q: commit_answer(q["variables"]["sha"]),
+    })
+    assert svc.get("me@example.com", "9" * 40) is None
+    assert not any("/api/v4/user" in u for u, _ in web.calls)
 
 def test_gitlab_token_sources(tmp_path, monkeypatch):
     from conftest import make_program
@@ -377,11 +412,11 @@ def test_old_or_tokenless_misses_are_asked_again(tmp_path):
     assert svc.get("kim@example.com", sha) is None and len(web.calls) == 1
     assert service(tmp_path, GITLAB, routes)[0].get("kim@example.com", sha) is None  # trusted: still no token
     svc, web = service(tmp_path, GITLAB, routes, token="new-login")
-    assert svc.get("kim@example.com", sha) is None and len(web.calls) == 1  # made without a token: asked again
+    assert svc.get("kim@example.com", sha) is None and len(lookups(web)) == 1  # made without a token: asked again
     svc, web = service(tmp_path, GITLAB, routes, token="new-login")
     assert svc.get("kim@example.com", sha) is None and web.calls == []  # made with one: trusted
     meta = [n for n in os.listdir(svc.cache_dir) if n.endswith(".json")][0]
     with open(os.path.join(svc.cache_dir, meta), "w") as fh:
         json.dump({"t": time.time(), "type": ""}, fh)  # a miss saved by gitgraph 1.1.0 or older
     svc, web = service(tmp_path, GITLAB, routes, token="new-login")
-    assert svc.get("kim@example.com", sha) is None and len(web.calls) == 1
+    assert svc.get("kim@example.com", sha) is None and len(lookups(web)) == 1

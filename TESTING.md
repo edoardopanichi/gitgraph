@@ -175,6 +175,14 @@ Originally reported by the user on Windows (fixed on macOS, verified above):
    lookup; network trouble answers `503` + `Retry-After` and the page asks again (3 tries).
    `LOOKUP_VERSION` 3 re-asks the misses cached by 1.1.1.
 
+   **Only my own picture missing with 1.1.2 (2026/11/27, fixed in 1.1.3):** everyone else showed,
+   the token owner did not; a "no picture" was cached for their email (with a token). GitLab
+   itself answered correctly for 6 of their pushed commits, so the commit chosen locally was not
+   one GitLab could name (own work is the most likely to be unpushed), and the public-email
+   fallback finds nothing without a public email. Now the token owner's verified emails and
+   picture come from `/api/v4/user` + `/api/v4/user/emails` (once per run), no commit needed.
+   Verified live with an unknown commit id: picture in 1.6 s. `LOOKUP_VERSION` 4.
+
    **Launch page (2026/11/27):** a cold Chromium start takes ~2-3 s on Windows, during which the
    private launch page is visible; it used to be a bare "Open gitgraph" link. It now shows the
    logo and "Opening <repo>…" in the app's colours and forwards with `location.replace` (meta
