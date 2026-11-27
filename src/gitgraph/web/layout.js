@@ -13,8 +13,13 @@
  * bend from L into c2 over the last row. Lanes never move sideways, so the
  * picture is stable while more commits stream in.
  *
- * To find the edges crossing an arbitrary window of rows quickly, a snapshot
- * of the unresolved (still running) edges is kept every K rows.
+ * To find the edges crossing an arbitrary window of rows quickly, snapshots of
+ * the unresolved (still running) edges are kept. They are taken every K rows,
+ * or less often while many edges run at once, so their total size stays below
+ * about 4 ids per commit even for histories with thousands of open branches.
+ *
+ * Every step is O(1) amortized (O(log lanes) to find a free lane), so the
+ * cost does not grow with the number of simultaneously open branches.
  *
  * Works in the browser (window.GitGraphLayout) and in Node (module.exports).
  */
@@ -59,7 +64,52 @@
     this.laneEdges = []; // lane -> array of edge ids ending at laneSha
     this.waiting = new Map(); // sha -> array of lanes waiting for it
     this.colorCounter = 0;
-    this.checkpoints = []; // checkpoints[k]: Int32Array of edges running at row k*K
+    this.freeHeap = []; // min-heap of free lane indices (may hold stale entries)
+    this.activeSet = new Set(); // lanes waiting for a commit
+    this.activeEdges = 0; // unresolved edges
+    this.cpRows = []; // row of each snapshot (increasing)
+    this.checkpoints = []; // checkpoints[i]: Int32Array of edges running at row cpRows[i]
+  };
+
+  function heapPush(h, v) {
+    var i = h.length;
+    h.push(v);
+    while (i > 0) {
+      var parent = (i - 1) >> 1;
+      if (h[parent] <= v) break;
+      h[i] = h[parent];
+      i = parent;
+    }
+    h[i] = v;
+  }
+
+  function heapPop(h) {
+    var top = h[0], last = h.pop();
+    if (h.length) {
+      var i = 0, n = h.length;
+      for (;;) {
+        var l = 2 * i + 1, r = l + 1, m = i;
+        var mv = last;
+        if (l < n && h[l] < mv) { m = l; mv = h[l]; }
+        if (r < n && h[r] < mv) { m = r; mv = h[r]; }
+        if (m === i) break;
+        h[i] = h[m];
+        i = m;
+      }
+      h[i] = last;
+    }
+    return top;
+  }
+
+  Layout.prototype._release = function (j) { // lane j becomes free
+    this.laneSha[j] = '';
+    this.activeSet.delete(j);
+    heapPush(this.freeHeap, j);
+  };
+
+  Layout.prototype._occupy = function (j, sha) {
+    this.laneSha[j] = sha;
+    this.activeSet.add(j);
   };
 
   Layout.prototype._nextColor = function () {
@@ -68,10 +118,12 @@
     return c;
   };
 
+  // lowest free lane (lanes reserved in the current row are not free)
   Layout.prototype._freeLane = function () {
-    var lanes = this.laneSha;
-    for (var j = 0; j < lanes.length; j++) {
-      if (lanes[j] === '') return j;
+    var lanes = this.laneSha, h = this.freeHeap;
+    while (h.length) {
+      var j = heapPop(h);
+      if (lanes[j] === '') return j; // else a stale entry: the lane was taken since
     }
     lanes.push('');
     this.laneColor.push(0);
@@ -96,17 +148,19 @@
     this.eR2[e] = -1;
     this.eC2[e] = lane;
     this.eColor[e] = color;
+    this.activeEdges++;
     return e;
   };
 
-  Layout.prototype._snapshot = function () {
-    var ids = [];
+  Layout.prototype._snapshot = function (row) {
+    var ids = new Int32Array(this.activeEdges), n = 0;
     var edges = this.laneEdges;
-    for (var j = 0; j < edges.length; j++) {
+    this.activeSet.forEach(function (j) {
       var list = edges[j];
-      if (list) for (var k = 0; k < list.length; k++) ids.push(list[k]);
-    }
-    this.checkpoints.push(Int32Array.from(ids));
+      if (list) for (var k = 0; k < list.length; k++) ids[n++] = list[k];
+    });
+    this.cpRows.push(row);
+    this.checkpoints.push(n === ids.length ? ids : ids.subarray(0, n));
   };
 
   /**
@@ -116,7 +170,8 @@
   Layout.prototype.add = function (sha, parents) {
     if (this.index.has(sha)) return this.index.get(sha);
     var row = this.n;
-    if (row % this.K === 0) this._snapshot();
+    var lastCp = this.cpRows.length ? this.cpRows[this.cpRows.length - 1] : -Infinity;
+    if (row - lastCp >= Math.max(this.K, this.activeEdges >> 2)) this._snapshot(row);
     this.n++;
     if (row >= this.col.length) {
       this.col = grow(this.col, row + 1);
@@ -140,7 +195,9 @@
           this.eR2[ids[m]] = row;
           this.eC2[ids[m]] = c;
         }
+        this.activeEdges -= ids.length;
         lanes[j] = RESERVED;
+        this.activeSet.delete(j);
         this.laneEdges[j] = null;
       }
       this.waiting.delete(sha);
@@ -160,7 +217,7 @@
         // First parent continues straight down in this commit's column.
         lane = c;
         lcolor = color;
-        lanes[lane] = p;
+        this._occupy(lane, p);
         this.laneColor[lane] = lcolor;
         this.laneEdges[lane] = [];
         var w = this.waiting.get(p);
@@ -177,7 +234,7 @@
         } else {
           lane = this._freeLane();
           lcolor = this._nextColor();
-          lanes[lane] = p;
+          this._occupy(lane, p);
           this.laneColor[lane] = lcolor;
           this.laneEdges[lane] = [];
           this.waiting.set(p, [lane]);
@@ -188,10 +245,10 @@
     }
 
     // Release the lanes this row consumed (they become reusable next row).
-    if (lanes[c] === RESERVED) lanes[c] = '';
+    if (lanes[c] === RESERVED) this._release(c);
     if (freed) {
       for (k = 0; k < freed.length; k++) {
-        if (lanes[freed[k]] === RESERVED) lanes[freed[k]] = '';
+        if (lanes[freed[k]] === RESERVED) this._release(freed[k]);
       }
     }
     return row;
@@ -199,9 +256,7 @@
 
   /** Number of lanes currently running (unresolved edges' lanes). */
   Layout.prototype.activeLanes = function () {
-    var count = 0;
-    for (var j = 0; j < this.laneSha.length; j++) if (this.laneSha[j] !== '') count++;
-    return count;
+    return this.activeSet.size;
   };
 
   /**
@@ -211,8 +266,14 @@
   Layout.prototype.forEdgesInRows = function (a, b, fn) {
     if (this.n === 0 || b < a) return;
     if (a < 0) a = 0;
-    var cp = Math.min(Math.floor(a / this.K), this.checkpoints.length - 1);
-    var start = cp * this.K;
+    // last snapshot taken at or before row a
+    var rows = this.cpRows, lo0 = 0, hi0 = rows.length - 1;
+    while (lo0 < hi0) {
+      var m0 = (lo0 + hi0 + 1) >>> 1;
+      if (rows[m0] <= a) lo0 = m0; else hi0 = m0 - 1;
+    }
+    var cp = lo0;
+    var start = rows[cp];
     var eR1 = this.eR1, eR2 = this.eR2;
     var snap = this.checkpoints[cp];
     var i, e, r2;

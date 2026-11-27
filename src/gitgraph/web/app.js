@@ -573,8 +573,13 @@
       p.moveTo(x, clampY(y1));
       p.lineTo(x, clampY(y2));
     }
+    // lanes scrolled out of the graph pane are skipped (wide histories can
+    // have thousands of branches running through every row)
+    var minCol = Math.floor((S.graphX - GRAPH_PAD) / LANE_W) - 1;
+    var maxCol = Math.ceil((S.graphX + S.paneW - GRAPH_PAD) / LANE_W) + 1;
     L.forEdgesInRows(first - 1, last + 1, function (e) {
       var r1 = L.eR1[e], c1 = L.eC1[e], lane = L.eL[e], r2 = L.eR2[e], c2 = L.eC2[e];
+      if ((lane < minCol && c1 < minCol && c2 < minCol) || (lane > maxCol && c1 > maxCol && c2 > maxCol)) return;
       var color = L.eColor[e];
       var p = paths[color] || (paths[color] = new Path2D());
       var x1 = X(c1), y1 = Y(r1), xl = X(lane);
