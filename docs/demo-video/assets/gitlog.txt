@@ -1,0 +1,36 @@
+* bec7a92 (feature/i18n) Translate the UI to Italian and Dutch
+*   238cab8 (HEAD -> main, origin/main) Merge develop into main (v0.5.0)
+|\  
+* \   b3af144 Merge develop into main (v0.4.0)
+|\ \  
+| | | * ff4d097 (feature/weather-alerts) Severe weather alerts with push notifications
+| | |/  
+| | *   3b27cbe (tag: v0.5.0, origin/develop, develop) Merge feature/dark-mode into develop (v0.5.0)
+| | |\  
+| | | * 62aff39 (feature/dark-mode) Dark mode: follow the system setting
+| | | * 5374a47 Dark mode: theme tokens
+| | |/  
+| |/|   
+| | *   1095f84 Merge fix/timezone-dates into develop
+| | |\  
+| |/ /  
+| | * 0836af1 (fix/timezone-dates) Fix dates shown in the wrong timezone after midnight
+| |/  
+| *   0567084 Merge feature/offline-cache into develop (v0.4.0)
+| |\  
+| | * d707def (tag: v0.4.0, feature/offline-cache) Offline mode: serve the last forecast when the network is down
+| | * cfa67fb Cache forecasts in IndexedDB
+| |/  
+| *   075db54 Merge feature/hourly-chart into develop (v0.3.0)
+| |\  
+| | * cb65cf2 (tag: v0.3.0, feature/hourly-chart) Hourly forecast chart with zoom and tooltips
+| | * f3eb1e7 Draft hourly temperature chart
+| |/  
+| *   d35b671 Merge feature/city-search into develop (v0.2.0)
+| |\  
+|/ /  
+| * d12639d (tag: v0.2.0, feature/city-search) Add city search with autocomplete
+| * fede9d6 WIP: city search box
+|/  
+* a42a157 (tag: v0.1.0) Add project README and license
+* 06fe2b2 Initial commit

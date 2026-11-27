@@ -1,0 +1,10 @@
+{"width":1440,"height":810,"dpr":2,"dark":true,"steps":[
+ {"eval":"localStorage.setItem('gitgraph.theme','dark'); 1"},
+ {"until":"window.__gitgraph && !__gitgraph.state.loading && document.querySelectorAll('.rows .row').length>5","timeout":60000},
+ {"eval":"location.reload(); 1"},{"wait":300},
+ {"until":"window.__gitgraph && !__gitgraph.state.loading && document.querySelectorAll('.rows .row').length>5","timeout":60000},
+ {"eval":"__gitgraph.select(30, {center:false}); __gitgraph.state.selected=-1; __gitgraph.render(); 1"},
+ {"move":[1430,800]},{"wait":400},
+ {"eval":"document.getElementById('stats').textContent","name":"stats"},
+ {"shot":"f-gitgit","settle":300}
+]}

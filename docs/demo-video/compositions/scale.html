@@ -1,0 +1,39 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; background: #0b0d10; overflow: hidden; font-family: Inter; }
+    #sc-img { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; }
+    #sc-shade { position: absolute; inset: 0; background: linear-gradient(90deg, rgba(11,13,16,.96) 0%, rgba(11,13,16,.88) 38%, rgba(11,13,16,0) 62%); }
+    #sc-card { position: absolute; left: 150px; top: 330px; color: #e6e9ee; }
+    #sc-repo { font: 700 38px 'JetBrains Mono'; color: #7d8796; }
+    #sc-num { font: 900 190px/1 Inter; letter-spacing: -0.045em; margin: 10px 0 18px; font-variant-numeric: tabular-nums; }
+    #sc-sub { font: 700 46px/1.3 Inter; color: #b4bcc8; }
+    #sc-sub em { font-style: normal; color: #6e8efb; }
+  </style>
+  <div id="root" data-composition-id="scale" data-width="1920" data-height="1080">
+    <div id="sc-bg" class="clip" data-start="0" data-duration="3.2">
+      <div id="sc-plate"><img id="sc-img" src="assets/ui/f-gitgit.png" alt=""></div>
+      <div id="sc-shade"></div>
+    </div>
+    <div id="sc-text" class="clip" data-start="0.25" data-duration="2.95">
+      <div id="sc-card">
+        <div id="sc-repo">git/git</div>
+        <div id="sc-num">0</div>
+        <div id="sc-sub">commits · 282 lanes<br>fully loaded in <em>2.3 s</em></div>
+      </div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#sc-plate", { scale: 1.08, filter: "blur(14px)", opacity: 0 }, { scale: 1, filter: "blur(0px)", opacity: 1, duration: 0.55, ease: "expo.out" }, 0);
+    tl.fromTo("#sc-repo", { opacity: 0, filter: "blur(6px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.15, ease: "power4.out" }, 0.25);
+    tl.fromTo("#sc-num", { opacity: 0 }, { opacity: 1, duration: 0.12, ease: "none" }, 0.35);
+    const counter = { v: 0 };
+    const num = document.querySelector("#sc-num");
+    function show() { num.textContent = Math.round(counter.v).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
+    tl.fromTo(counter, { v: 0 }, { v: 86446, duration: 1.1, ease: "power3.out", onUpdate: show, onStart: show }, 0.35);
+    tl.fromTo("#sc-sub", { opacity: 0, filter: "blur(6px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.2, ease: "power4.out" }, 0.75);
+    tl.to("#sc-card", { opacity: 0, filter: "blur(8px)", duration: 0.15, ease: "power3.in" }, 3.0);
+    tl.to("#sc-plate", { opacity: 0, duration: 0.2, ease: "power3.in" }, 2.98);
+    window.__timelines["scale"] = tl;
+  </script>
+</template>

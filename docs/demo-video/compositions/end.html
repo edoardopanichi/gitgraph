@@ -1,0 +1,39 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; background: #0b0d10; overflow: hidden; font-family: Inter; }
+    #end-lock { position: absolute; left: 0; right: 0; top: 330px; display: flex; justify-content: center; align-items: center; gap: 34px; }
+    #end-logo { width: 150px; height: 150px; }
+    #end-word { font: 900 156px/1 Inter; letter-spacing: -0.05em; color: #e6e9ee; display: flex; }
+    #end-word span { display: inline-block; }
+    #end-cmd { position: absolute; left: 0; right: 0; top: 560px; display: flex; justify-content: center; }
+    #end-pill { padding: 22px 46px; border-radius: 18px; background: #161a20; border: 1px solid #303844;
+      font: 700 50px 'JetBrains Mono'; color: #e6e9ee; }
+    #end-pill i { font-style: normal; color: #0bd8b6; }
+    #end-plat { position: absolute; left: 0; right: 0; top: 720px; text-align: center; font: 700 36px Inter; color: #7d8796; }
+  </style>
+  <div id="root" data-composition-id="end" data-width="1920" data-height="1080">
+    <div id="end-a" class="clip" data-start="0" data-duration="3.7">
+      <div id="end-lock">
+        <svg id="end-logo" viewBox="0 0 24 24" fill="none" stroke-linecap="round">
+          <path id="end-p1" d="M6 7.2v9.6" stroke="#f665b4" stroke-width="2.2" pathLength="1"/>
+          <path id="end-p2" d="M18 10.3c0 4.2-5.5 4.4-10.3 7.4" stroke="#0bd8b6" stroke-width="2.2" pathLength="1"/>
+          <circle id="end-c1" cx="6" cy="5" r="2.3" fill="#f665b4"/>
+          <circle id="end-c2" cx="6" cy="19" r="2.3" fill="#f665b4"/>
+          <circle id="end-c3" cx="18" cy="8" r="2.3" fill="#0bd8b6"/>
+        </svg>
+        <div id="end-word"><span>g</span><span>i</span><span>t</span><span>g</span><span>r</span><span>a</span><span>p</span><span>h</span></div>
+      </div>
+      <div id="end-cmd"><div id="end-pill"><i>$</i> git graph</div></div>
+      <div id="end-plat">pip / pipx install  ·  Windows · macOS · Linux</div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo(["#end-c1", "#end-c2", "#end-c3"], { attr: { r: 0 } }, { attr: { r: 2.3 }, duration: 0.35, ease: "back.out(1.6)", stagger: 0.09 }, 0.1);
+    tl.fromTo(["#end-p1", "#end-p2"], { strokeDasharray: 1, strokeDashoffset: 1 }, { strokeDashoffset: 0, duration: 0.45, ease: "power2.inOut", stagger: 0.12 }, 0.3);
+    tl.fromTo("#end-word span", { opacity: 0.0, filter: "blur(6px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.12, ease: "power4.out", stagger: 0.05 }, 0.55);
+    tl.fromTo("#end-pill", { opacity: 0, y: 14, filter: "blur(8px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.35, ease: "expo.out" }, 1.15);
+    tl.fromTo("#end-plat", { opacity: 0 }, { opacity: 1, duration: 0.3, ease: "power2.out" }, 1.45);
+    window.__timelines["end"] = tl;
+  </script>
+</template>

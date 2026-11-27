@@ -1,0 +1,72 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; background: #0b0d10; overflow: hidden; }
+    #hook-logwrap { position: absolute; inset: 0; }
+    #hook-log { position: absolute; left: 150px; top: 40px; margin: 0; white-space: pre;
+      font: 400 31px/1.5 'JetBrains Mono'; color: #5d6675; }
+    #hook-log .sha { color: #c79a3a; }
+    #hook-log .dec { color: #8892a3; }
+    #hook-shade { position: absolute; inset: 0; background: radial-gradient(ellipse at center, rgba(11,13,16,.55) 0%, rgba(11,13,16,.92) 75%); }
+    #hook-title { position: absolute; left: 0; right: 0; top: 352px; text-align: center; color: #e6e9ee;
+      font: 900 150px/1.04 Inter; letter-spacing: -0.04em; }
+    #hook-title .w { display: inline-block; }
+    #hook-title .accent { color: #6e8efb; }
+    #hook-dip { position: absolute; inset: 0; background: #000; }
+  </style>
+  <div id="root" data-composition-id="hook" data-width="1920" data-height="1080">
+    <div id="hook-bg" class="clip" data-start="0" data-duration="3.2" data-layout-ignore>
+      <div id="hook-logwrap"><pre id="hook-log"><span style="color:#ff6369">*</span> <span class="sha">bec7a92</span> <span class="dec">(feature/i18n)</span> Translate the UI to Italian and Dutch
+<span style="color:#ff6369">*</span>   <span class="sha">238cab8</span> <span class="dec">(HEAD -&gt; main, origin/main)</span> Merge develop into main (v0.5.0)
+<span style="color:#ff6369">|</span><span style="color:#ff6369">\</span>  
+<span style="color:#ff6369">*</span> <span style="color:#0bd8b6">\</span>   <span class="sha">b3af144</span> Merge develop into main <span class="dec">(v0.4.0)</span>
+<span style="color:#ff6369">|</span><span style="color:#ff6369">\</span> <span style="color:#0bd8b6">\</span>  
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">|</span> <span style="color:#f665b4">|</span> <span style="color:#7a9cff">*</span> <span class="sha">ff4d097</span> <span class="dec">(feature/weather-alerts)</span> Severe weather alerts with push notifications
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">|</span> <span style="color:#f665b4">|</span><span style="color:#f665b4">/</span>  
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">|</span> <span style="color:#f665b4">*</span>   <span class="sha">3b27cbe</span> <span class="dec">(tag: v0.5.0, origin/develop, develop)</span> Merge feature/dark-mode into develop (v0.5.0)
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">|</span> <span style="color:#f665b4">|</span><span style="color:#f665b4">\</span>  
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">|</span> <span style="color:#f665b4">|</span> <span style="color:#7a9cff">*</span> <span class="sha">62aff39</span> <span class="dec">(feature/dark-mode)</span> Dark mode: follow the system setting
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">|</span> <span style="color:#f665b4">|</span> <span style="color:#7a9cff">*</span> <span class="sha">5374a47</span> Dark mode: theme tokens
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">|</span> <span style="color:#f665b4">|</span><span style="color:#f665b4">/</span>  
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">|</span><span style="color:#0bd8b6">/</span><span style="color:#f665b4">|</span>   
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">|</span> <span style="color:#f665b4">*</span>   <span class="sha">1095f84</span> Merge fix/timezone-dates into develop
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">|</span> <span style="color:#f665b4">|</span><span style="color:#f665b4">\</span>  
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">|</span><span style="color:#0bd8b6">/</span> <span style="color:#f665b4">/</span>  
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">|</span> <span style="color:#f665b4">*</span> <span class="sha">0836af1</span> <span class="dec">(fix/timezone-dates)</span> Fix dates shown in the wrong timezone after midnight
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">|</span><span style="color:#0bd8b6">/</span>  
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">*</span>   <span class="sha">0567084</span> Merge feature/offline-cache into develop <span class="dec">(v0.4.0)</span>
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">|</span><span style="color:#0bd8b6">\</span>  
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">|</span> <span style="color:#f665b4">*</span> <span class="sha">d707def</span> <span class="dec">(tag: v0.4.0, feature/offline-cache)</span> Offline mode: serve the last forecast when the network is down
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">|</span> <span style="color:#f665b4">*</span> <span class="sha">cfa67fb</span> Cache forecasts in IndexedDB
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">|</span><span style="color:#0bd8b6">/</span>  
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">*</span>   <span class="sha">075db54</span> Merge feature/hourly-chart into develop <span class="dec">(v0.3.0)</span>
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">|</span><span style="color:#0bd8b6">\</span>  
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">|</span> <span style="color:#f665b4">*</span> <span class="sha">cb65cf2</span> <span class="dec">(tag: v0.3.0, feature/hourly-chart)</span> Hourly forecast chart with zoom and tooltips
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">|</span> <span style="color:#f665b4">*</span> <span class="sha">f3eb1e7</span> Draft hourly temperature chart
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">|</span><span style="color:#0bd8b6">/</span>  
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">*</span>   <span class="sha">d35b671</span> Merge feature/city-search into develop <span class="dec">(v0.2.0)</span>
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">|</span><span style="color:#0bd8b6">\</span>  
+<span style="color:#ff6369">|</span><span style="color:#ff6369">/</span> <span style="color:#0bd8b6">/</span>  
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">*</span> <span class="sha">d12639d</span> <span class="dec">(tag: v0.2.0, feature/city-search)</span> Add city search with autocomplete
+<span style="color:#ff6369">|</span> <span style="color:#0bd8b6">*</span> <span class="sha">fede9d6</span> WIP: city search box
+<span style="color:#ff6369">|</span><span style="color:#ff6369">/</span>  
+<span style="color:#ff6369">*</span> <span class="sha">a42a157</span> <span class="dec">(tag: v0.1.0)</span> Add project README and license
+<span style="color:#ff6369">*</span> <span class="sha">06fe2b2</span> Initial commit</pre></div>
+      <div id="hook-shade"></div>
+    </div>
+    <div id="hook-t" class="clip" data-start="0" data-duration="3.15">
+      <div id="hook-title"><span class="w" id="hw1">Your</span> <span class="w" id="hw2">history,</span><br><span class="w accent" id="hw3">untangled.</span></div>
+    </div>
+    <div id="hook-dipc" class="clip" data-start="2.95" data-duration="0.25" data-layout-ignore><div id="hook-dip"></div></div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#hook-log", { y: 0 }, { y: -260, duration: 3.2, ease: "none" }, 0);
+    tl.fromTo("#hook-logwrap", { filter: "blur(0px)", opacity: 1 }, { filter: "blur(7px)", opacity: 0.55, duration: 0.7, ease: "power2.inOut" }, 0.7);
+    tl.fromTo("#hook-shade", { opacity: 0.35 }, { opacity: 1, duration: 0.7, ease: "power2.inOut" }, 0.7);
+    // "Your history," is already there on the first frame (the GIF's preview); the payoff word lands
+    tl.fromTo("#hw3", { opacity: 0, filter: "blur(10px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.2, ease: "power4.out" }, 0.75);
+    tl.to("#hook-title", { opacity: 0, filter: "blur(8px)", duration: 0.2, ease: "power3.in" }, 2.85);
+    tl.fromTo("#hook-dip", { opacity: 0 }, { opacity: 1, duration: 0.12, ease: "none" }, 3.0);
+    window.__timelines["hook"] = tl;
+  </script>
+</template>

@@ -1,0 +1,16 @@
+{"width":1440,"height":810,"dpr":2,"dark":true,"steps":[
+ {"eval":"localStorage.setItem('gitgraph.theme','dark'); 1"},
+ {"until":"window.__gitgraph && !__gitgraph.state.loading && document.querySelectorAll('.rows .row').length>5","timeout":60000},
+ {"eval":"location.reload(); 1"},{"wait":300},
+ {"until":"window.__gitgraph && !__gitgraph.state.loading && document.querySelectorAll('.rows .row').length>5","timeout":60000},
+ {"move":[1430,800]},
+ {"eval":"document.getElementById('search').focus(); 1"},
+ {"type":"d"},{"wait":500},{"shot":"d1-search","settle":100},
+ {"type":"a"},{"wait":500},{"shot":"d2-search","settle":100},
+ {"type":"r"},{"wait":500},{"shot":"d3-search","settle":100},
+ {"type":"k"},{"wait":500},{"shot":"d4-search","settle":100},
+ {"key":"Enter"},{"wait":500},{"shot":"d5-search","settle":100},
+ {"eval":"var s=document.getElementById('search'); s.value=''; s.dispatchEvent(new Event('input')); document.getElementById('viewport').focus(); __gitgraph.state.selected=-1; __gitgraph.render(); 1"},{"wait":500},
+ {"eval":"document.getElementById('theme').click(); 1"},{"wait":500},
+ {"shot":"e-light","settle":200}
+]}
