@@ -135,9 +135,13 @@ def serve(args: argparse.Namespace, repo: str) -> int:
     if not args.no_open:
         tab_idle_s = server.lifetime.idle_s
 
-        def as_tab() -> str:
+        def as_tab() -> None:
             server.lifetime.idle_s = tab_idle_s
-            return server.fresh_launch_url()  # the first link may already be spent
+
+        def fallback_to_tab() -> str:
+            # the app window failed after (maybe) using the first link
+            as_tab()
+            return server.fresh_launch_url()
 
         # App windows are never discarded like background tabs, so a dropped
         # connection means the window is gone even without a goodbye (e.g. the
@@ -152,9 +156,9 @@ def serve(args: argparse.Namespace, repo: str) -> int:
                 app_url = file_url(server.launch_file)
             except OSError:
                 pass  # fall back to passing the one-time link directly
-        kind, how = open_ui(server.launch_url, mode, on_fallback=as_tab, app_url=app_url)
+        kind, how = open_ui(server.launch_url, mode, on_fallback=fallback_to_tab, app_url=app_url)
         if kind != "app":
-            as_tab()
+            as_tab()  # the browser got server.launch_url: keep that link valid
     if args.child:
         line = _READY + server.url + (" (%s)" % how if how else "") + "\n"
         try:

@@ -88,6 +88,8 @@ def demo_repo(tmp_path_factory):
     r.merge("octo-a", "octo-b", msg="Octopus merge of a and b")
     r.commit("Ünïcödé ✓ subject — with emoji 🚀 and <html> & \"quotes\"", {"u.txt": "ü\n"},
              author=("Zoë Ångström-Øvergård", "zoe@example.com"))
+    body = "\n".join("line %d of a very long commit message body" % i for i in range(60))
+    r.commit("Long message\n\n" + body, {"long.txt": "x\n"})
     r.git("update-ref", "refs/remotes/origin/main", r.git("rev-parse", "HEAD~1"))
     r.git("update-ref", "refs/remotes/origin/a-very-long-remote-branch-name-that-keeps-going",
           r.git("rev-parse", "HEAD~2"))
@@ -142,7 +144,9 @@ def check_audits(results):
     assert problems and all(v == [] for v in problems.values()), {k: v for k, v in problems.items() if v}
 
 
-@pytest.mark.parametrize("width,height,theme", [(1440, 900, "light"), (1100, 760, "dark"), (820, 640, "light")])
+@pytest.mark.parametrize("width,height,theme", [
+    (1440, 900, "light"), (1100, 760, "dark"), (820, 640, "light"), (700, 600, "dark"), (540, 640, "light"),
+])
 def test_every_feature_renders_cleanly(ui_server, demo_repo, width, height, theme):
     tag = "%dx%d-%s" % (width, height, theme)
     plan = {"width": width, "height": height, "dark": theme == "dark", "steps": [
@@ -163,8 +167,9 @@ def test_every_feature_renders_cleanly(ui_server, demo_repo, width, height, them
         {"wait": 200},
         {"eval": "document.querySelector('.files').textContent", "name": "files"},
         audit("details"), shot(tag + "-3-details"),
-        {"key": "j"}, {"wait": 400},
+        {"key": "j"}, {"wait": 600},
         {"eval": "__gitgraph.state.selected", "name": "selectedAfterJ"},
+        {"eval": "document.getElementById('live').textContent", "name": "announced"},
         {"key": "Escape"}, {"wait": 200},
         # search
         {"eval": "document.getElementById('search').focus(); 1"},
@@ -176,6 +181,7 @@ def test_every_feature_renders_cleanly(ui_server, demo_repo, width, height, them
         # help overlay
         {"key": "?"}, {"wait": 200},
         {"eval": "!document.getElementById('overlay').hidden", "name": "helpShown"},
+        {"eval": "document.activeElement && document.activeElement.className", "name": "helpFocus"},
         audit("help"), shot(tag + "-5-help"),
         {"key": "Escape"}, {"wait": 200},
         # theme switch
@@ -191,8 +197,10 @@ def test_every_feature_renders_cleanly(ui_server, demo_repo, width, height, them
     assert "Merge" in res["tooltip"] or "merge" in res["tooltip"]
     assert res["files"] and "Loading" not in res["files"]
     assert res["selectedAfterJ"] >= 0
+    assert "of %d" % total in res["announced"]  # screen-reader announcement
     assert re.match(r"\d+/\d+", res["searchCount"]), res["searchCount"]
     assert res["helpShown"] is True
+    assert res["helpFocus"] == "help-card"
     assert res["themeAfterToggle"] == ("dark" if theme == "light" else "light")
     check_audits(res)
 
@@ -215,4 +223,45 @@ def test_single_branch_filter_and_order(ui_server, demo_repo):
     res = run_plan(ui_server, plan)
     assert res["n"] == int(demo_repo.git("rev-list", "--count", "feature/port-sides"))
     assert res["topo"] == "true"
+    check_audits(res)
+
+
+def test_launch_link_long_message_and_label_filters(ui_server, demo_repo):
+    """The CLI's one-time link opens the graph; long messages say they continue;
+    the Tags toggle hides tag labels and their search hits."""
+    launch = ui_server.fresh_launch_url()
+    plan = {"width": 1280, "height": 800, "steps": [
+        {"until": LOADED, "timeout": 60000},
+        {"eval": "location.pathname.indexOf('/open/') === -1", "name": "redirected"},
+        {"moveEval": "JSON.stringify(__gitgraph.dot(__gitgraph.data().subj.indexOf('Long message')))"},
+        {"until": "!document.getElementById('tooltip').hidden && /line 5 /.test(document.getElementById('tooltip').textContent)",
+         "timeout": 5000},
+        {"eval": "!document.querySelector('.tt-more').hidden", "name": "continues"},
+        audit("long-tooltip"), shot("long-message-tooltip"),
+        {"eval": "document.querySelectorAll('.row .pill.tag').length", "name": "tagPills"},
+        {"eval": "document.getElementById('toggle-tags').click(); 1"},
+        {"wait": 300},
+        {"until": LOADED, "timeout": 30000},
+        {"eval": "document.querySelectorAll('.row .pill.tag').length", "name": "tagPillsOff"},
+        {"eval": "document.getElementById('search').focus(); 1"},
+        {"type": "lts"}, {"wait": 400},
+        {"eval": "document.getElementById('search-count').textContent", "name": "ltsSearch"},
+        audit("tags-off"),
+    ]}
+    shots = os.environ.get("GITGRAPH_SHOTS")
+    fd, path = tempfile.mkstemp(suffix=".json")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(plan, fh)
+    try:
+        out = subprocess.run(NODE + [os.path.join(E2E, "cdp.mjs"), CHROME, launch, path] + ([shots] if shots else []),
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+    finally:
+        os.remove(path)
+    data = json.loads(out.stdout.decode("utf-8"))
+    assert "error" not in data and data["logs"] == [], data
+    res = data["results"]
+    assert res["redirected"] is True
+    assert res["continues"] is True
+    assert res["tagPills"] > 0 and res["tagPillsOff"] == 0
+    assert res["ltsSearch"] == "no matches"
     check_audits(res)

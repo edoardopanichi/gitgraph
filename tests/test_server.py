@@ -1,5 +1,6 @@
 import http.client
 import json
+import os
 import socket
 import threading
 import time
@@ -162,6 +163,33 @@ def test_events_announce_repo_changes(server, repo):
     while server.lifetime.clients != 0 and time.time() < deadline:
         time.sleep(0.05)
     assert server.lifetime.clients == 0  # closing the page is noticed quickly
+
+
+@pytest.mark.parametrize("threaded", [False, True])
+def test_pipe_reader(threaded):
+    """Both strategies (select on POSIX, reader thread on Windows) behave alike."""
+    from gitgraph.server import _PipeReader
+    r, w = os.pipe()
+    reader = _PipeReader(r, threaded=threaded)
+    try:
+        assert reader.read(0.2) is None  # nothing yet: timeout, not EOF
+        os.write(w, b"abc")
+        got = b""
+        deadline = time.time() + 5
+        while got != b"abc" and time.time() < deadline:
+            got += reader.read(0.5) or b""
+        assert got == b"abc"
+        os.close(w)
+        w = -1
+        tail = None
+        while tail != b"" and time.time() < deadline:
+            tail = reader.read(0.5)
+        assert tail == b""  # EOF
+    finally:
+        reader.close()
+        if w != -1:
+            os.close(w)
+        os.close(r)
 
 
 def test_lifetime_policy():

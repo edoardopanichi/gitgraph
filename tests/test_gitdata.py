@@ -1,3 +1,4 @@
+import os
 import subprocess
 
 import pytest
@@ -193,3 +194,40 @@ def test_git_missing(monkeypatch):
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError()))
     with pytest.raises(gitdata.GitError, match="not found"):
         gitdata.run_git(".", ["status"])
+
+
+def test_find_repo_folder_ending_in_space(make_repo):
+    r = make_repo("trailing space ")
+    r.commit("one")
+    assert gitdata.find_repo(str(r.path)) == os.path.normpath(str(r.path.resolve()))
+
+
+def test_unusual_refs_are_listed(repo):
+    # U+2028 is not a line break for git; tags of tags must be peeled fully
+    repo.git("branch", "odd name")
+    repo.git("tag", "-a", "inner", "-m", "inner", repo.shas["m1"])
+    repo.git("tag", "-a", "outer", "-m", "outer", "inner")
+    refs = {r.name: r for r in gitdata.list_refs(str(repo.path))}
+    assert refs["odd name"].sha == repo.shas["merge"]
+    assert refs["outer"].sha == repo.shas["m1"]
+    assert refs["inner"].sha == repo.shas["m1"]
+
+
+def test_signature_notices_unshallow(repo, make_repo):
+    clone = make_repo("shallow")
+    clone.git("fetch", "-q", "--depth", "1", str(repo.path), "main")
+    clone.git("checkout", "-q", "-B", "main", "FETCH_HEAD")
+    before = gitdata.repo_signature(str(clone.path))
+    clone.git("fetch", "-q", "--unshallow", str(repo.path), "main")
+    assert gitdata.repo_signature(str(clone.path)) != before  # same refs, more history
+
+
+def test_commit_files_without_file_contents(repo):
+    """Partial clones: no line counts, but the changed paths are still listed."""
+    sha = repo.commit("unique content", {"only-here.txt": "a unique blob 7f3c\n"})
+    blob = repo.git("rev-parse", sha + ":only-here.txt")
+    os.remove(os.path.join(str(repo.path), ".git", "objects", blob[:2], blob[2:]))  # loose object
+    os.remove(os.path.join(str(repo.path), "only-here.txt"))  # git would otherwise reuse the work tree copy
+    res = gitdata.commit_files(str(repo.path), sha)
+    assert res["limited"] is True
+    assert res["files"] == [{"added": None, "deleted": None, "path": "only-here.txt", "status": "A"}]

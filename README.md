@@ -11,7 +11,9 @@ gitgraph          # or: git graph
 
 A window opens with the whole history: colored branch lanes, merge curves, branch and tag
 labels, a date column, and the full commit message when you hover a commit dot. It works the
-same for GitHub, GitLab or purely local repositories, because it only reads the local `.git`.
+same for GitHub, GitLab or purely local repositories, because it only reads the local `.git`
+and never contacts a remote (in partial clones it lists changed files without line counts
+rather than downloading file contents; with git older than 2.44 git itself may still fetch them).
 
 ![gitgraph, dark theme, hovering a merge commit](docs/screenshot-dark.png)
 
@@ -149,11 +151,16 @@ flowchart LR
   The app window is started with the `file://` URL of a private (0600) page that forwards to a
   one-time `/open/<code>` link, which redirects to the token URL; the page is deleted once used.
   So neither the token nor the code shows up in a process listing. Browser tabs (`--tab`, or no
-  Chromium-family browser) and snap-packaged browsers on Linux get the one-time link directly:
-  another local user who grabs it from `ps` first would make your window show "link already
-  used".
+  Chromium-family browser) and snap-packaged browsers on Linux get the one-time link directly,
+  where it is briefly visible to other local users: one who redeems it before your browser does
+  gets read access to the repository's history, messages and file names for as long as the
+  server runs (your window then shows "link already used", so this cannot go unnoticed). On a
+  shared machine, prefer the default app-window mode with a non-snap browser. A hostile local
+  user can also tie up the server with idle connections (denial of service only); gitgraph does
+  not defend against that.
   Each open page holds one `api/events` connection and sends an `api/bye` beacon when it closes.
-  A watcher polls the refs every 1.5 s while a page is open and pushes `refs` events.
+  A watcher polls the refs (and the shallow-clone state) every 1.5 s while a page is open and
+  pushes `refs` events.
 - `src/gitgraph/web/layout.js`: assigns each commit a row and a column and each parent link an
   edge `(child row/col, lane, parent row/col)`. Lanes never move sideways, so streaming more
   commits never reshuffles what is on screen. A snapshot of running edges every 64 rows makes

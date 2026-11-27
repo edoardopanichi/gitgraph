@@ -29,6 +29,8 @@ _GIT_ENV = {
     "GIT_OPTIONAL_LOCKS": "0",
     "GIT_PAGER": "cat",
     "LC_ALL": "C",
+    # partial clones: never fetch missing objects over the network (git >= 2.44)
+    "GIT_NO_LAZY_FETCH": "1",
 }
 # Config overrides that would otherwise change the machine-readable output.
 _GIT_CONFIG = (
@@ -58,14 +60,14 @@ def git_cmd(repo: str, args: Sequence[str]) -> List[str]:
     return ["git", "-C", repo, *_GIT_CONFIG, *args]
 
 
-def run_git(repo: str, args: Sequence[str], timeout_s: float = 30.0) -> bytes:
+def run_git(repo: str, args: Sequence[str], timeout_s: float = 30.0, stdin: Optional[bytes] = None) -> bytes:
     """Run git and return stdout; raise :class:`GitError` on failure."""
     try:
         proc = subprocess.run(
             git_cmd(repo, args),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            stdin=subprocess.DEVNULL,
+            input=stdin if stdin is not None else b"",
             env=_env(),
             timeout=timeout_s,
             **_POPEN_FLAGS,
@@ -85,12 +87,13 @@ def find_repo(path: str) -> str:
     if not os.path.isdir(path):
         raise GitError("not a directory: %s" % path)
     out = run_git(path, ["rev-parse", "--is-bare-repository", "--absolute-git-dir"])
-    lines = out.decode("utf-8", "replace").splitlines()
-    git_dir = os.path.normpath(lines[1].strip()) if len(lines) >= 2 else ""
+    # git ends each value with "\n"; paths may legitimately end in spaces
+    lines = out.decode("utf-8", "replace").split("\n")
+    git_dir = os.path.normpath(lines[1].rstrip("\r")) if len(lines) >= 2 and lines[1] else ""
     if lines and lines[0].strip() == "true" and git_dir:
         return git_dir
     try:
-        top = run_git(path, ["rev-parse", "--show-toplevel"]).decode("utf-8", "replace").strip()
+        top = run_git(path, ["rev-parse", "--show-toplevel"]).decode("utf-8", "replace").rstrip("\r\n")
     except GitError:
         top = ""
     if not top and git_dir:
@@ -129,7 +132,9 @@ def list_refs(repo: str) -> List[Ref]:
     fmt = "%(objectname)%00%(*objectname)%00%(*objecttype)%00%(objecttype)%00%(refname)%00%(symref)"
     out = run_git(repo, ["for-each-ref", "--format=" + fmt, "refs/heads", "refs/remotes", "refs/tags"])
     refs: List[Ref] = []
-    for line in out.decode("utf-8", "replace").splitlines():
+    nested: List[str] = []  # tags of tags: %(*objectname) peels only one level
+    entries = []
+    for line in out.decode("utf-8", "replace").split("\n"):  # not splitlines(): U+2028 is valid in ref names
         parts = line.split("\0")
         if len(parts) != 6:
             continue
@@ -137,6 +142,13 @@ def list_refs(repo: str) -> List[Ref]:
         if symref:  # e.g. refs/remotes/origin/HEAD
             continue
         sha, typ = (peeled, peeled_type) if peeled else (obj, obj_type)
+        if typ == "tag":
+            nested.append(full)
+        entries.append((full, sha, typ))
+    resolved = _peel_to_commits(repo, nested) if nested else {}
+    for full, sha, typ in entries:
+        if typ == "tag":
+            sha, typ = resolved.get(full, ""), "commit" if full in resolved else typ
         if typ != "commit":
             continue
         for prefix, kind in _KIND_PREFIX:
@@ -144,6 +156,18 @@ def list_refs(repo: str) -> List[Ref]:
                 refs.append(Ref(full[len(prefix):], full, kind, sha))
                 break
     return refs
+
+
+def _peel_to_commits(repo: str, refnames: List[str]) -> Dict[str, str]:
+    """Fully peel tag refs to commits in one git call (refs that don't end at a commit are left out)."""
+    query = "".join("%s^{commit}\n" % r for r in refnames).encode("utf-8")
+    out = run_git(repo, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], stdin=query)
+    result: Dict[str, str] = {}
+    for ref, line in zip(refnames, out.decode("utf-8", "replace").split("\n")):
+        parts = line.split(" ")
+        if len(parts) == 2 and parts[1] == "commit" and is_sha(parts[0]):
+            result[ref] = parts[0]
+    return result
 
 
 def head_info(repo: str) -> Dict[str, Optional[str]]:
@@ -169,6 +193,14 @@ def repo_signature(repo: str) -> str:
                                 "refs/heads", "refs/remotes", "refs/tags"], timeout_s=10))
         info = head_info(repo)
         h.update(("%s %s" % (info["sha"], info["ref"])).encode())
+        # `fetch --unshallow` / `--deepen` change the history without moving refs
+        shallow = run_git(repo, ["rev-parse", "--git-path", "shallow"], timeout_s=10).decode("utf-8", "replace")
+        shallow_path = shallow.rstrip("\r\n")
+        if not os.path.isabs(shallow_path):
+            shallow_path = os.path.join(repo, shallow_path)
+        if os.path.exists(shallow_path):
+            with open(shallow_path, "rb") as fh:
+                h.update(b"shallow:" + fh.read())
     except (GitError, OSError) as exc:  # keep the watcher alive on transient errors
         h.update(str(exc).encode())
     return h.hexdigest()
@@ -297,11 +329,34 @@ def commit_files(repo: str, sha: str) -> Dict[str, object]:
         args = base + [parents[0], sha]
     else:
         args = base + ["--root", sha]
-    files = _parse_numstat_z(run_git(repo, args, timeout_s=60))
+    limited = False
+    try:
+        files = _parse_numstat_z(run_git(repo, args, timeout_s=60))
+    except GitError:
+        # Line counts need file contents. In a partial (e.g. blobless) clone
+        # they may be missing and are never fetched (GIT_NO_LAZY_FETCH), so
+        # list the changed paths without counts instead.
+        names = ["diff-tree", "-r", "-z", "--name-status", "--no-renames", "--no-commit-id"]
+        names += [parents[0], sha] if parents else ["--root", sha]
+        files = _parse_name_status_z(run_git(repo, names, timeout_s=60))
+        limited = True
     truncated = len(files) > MAX_FILES
     return {
         "files": files[:MAX_FILES],
         "total": len(files),
         "truncated": truncated,
         "merge": len(parents) > 1,
+        "limited": limited,
     }
+
+
+def _parse_name_status_z(data: bytes) -> List[Dict[str, object]]:
+    toks = [t for t in data.split(b"\0")]
+    files: List[Dict[str, object]] = []
+    for i in range(0, len(toks) - 1, 2):
+        status, path = toks[i], toks[i + 1]
+        if not status:
+            continue
+        files.append({"added": None, "deleted": None, "path": path.decode("utf-8", "replace"),
+                      "status": status.decode("ascii", "replace")})
+    return files

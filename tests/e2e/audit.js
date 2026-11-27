@@ -38,9 +38,11 @@
       issues.push('text cut without ellipsis: ' + name(el));
       continue;
     }
+    var clipped = false;
     for (var a = el.parentElement; a && a !== document.body; a = a.parentElement) {
       var acs = getComputedStyle(a);
       if (acs.overflowX === 'visible' && acs.overflowY === 'visible') continue;
+      clipped = true;
       var ar = a.getBoundingClientRect();
       if (r.right > ar.right + 1 || r.left < ar.left - 1) {
         // an ellipsis on an ancestor that is itself the clipping box is fine
@@ -50,7 +52,7 @@
       }
       break;
     }
-    if (r.right > W + 1 || r.left < -1) issues.push('text outside the window: ' + name(el));
+    if (!clipped && (r.right > W + 1 || r.left < -1)) issues.push('text outside the window: ' + name(el));
   }
 
   // 2. toolbar: controls must not overlap each other or leave the bar

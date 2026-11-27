@@ -14,7 +14,8 @@
   var EAGER_ROWS = numParam('eager', 200000); // stream eagerly up to here, then only when scrolled near the end
   var PREFETCH_ROWS = numParam('prefetch', 20000);
   // how many ref pills fit next to a subject, by width of the rows column
-  function pillLimit() { var w = rowsEl.clientWidth; return w >= 1000 ? 3 : w >= 620 ? 2 : 1; }
+  // (a very narrow list shows only the "+N" count; its tooltip lists the names)
+  function pillLimit() { var w = rowsEl.clientWidth; return w >= 1000 ? 3 : w >= 620 ? 2 : w >= 300 ? 1 : 0; }
 
   var PALETTE = {
     light: ['#e5484d', '#12a594', '#d6409f', '#3e63dd', '#f76b15', '#8e4ec6', '#30a46c', '#0090ff', '#c2881b', '#ab4aba'],
@@ -314,6 +315,7 @@
     }
     S.loading = true;
     S.paused = false;
+    S.loadAll = false;
     S.loadStart = performance.now();
     loadingEl.hidden = false;
     emptyEl.hidden = true;
@@ -342,7 +344,7 @@
       }
       function pump() {
         if (myGen !== gen) return;
-        if (swapped && nd.n >= EAGER_ROWS && nd.n - lastVisibleRow() > PREFETCH_ROWS) {
+        if (swapped && !S.loadAll && nd.n >= EAGER_ROWS && nd.n - lastVisibleRow() > PREFETCH_ROWS) {
           S.paused = true;
           pumpFn = pump;
           loadingEl.hidden = true;
@@ -407,7 +409,7 @@
   }
 
   function resumeIfNeeded() {
-    if (pumpFn && D.n - lastVisibleRow() <= PREFETCH_ROWS) {
+    if (pumpFn && (S.loadAll || D.n - lastVisibleRow() <= PREFETCH_ROWS)) {
       var f = pumpFn;
       pumpFn = null;
       loadingEl.hidden = false;
@@ -509,6 +511,11 @@
     readScroll();
     computePane();
     if (S.revealRow >= 0) { revealDot(S.revealRow); S.revealRow = -1; }
+    var scale = scrollScale();
+    if (scale > 1) { // the thumb moves when more history loads into the scaled range
+      var want = virtualTop / scale;
+      if (Math.abs(viewport.scrollTop - want) > 1) { viewport.scrollTop = want; lastScrollTop = viewport.scrollTop; }
+    }
     drawCanvas();
     drawRows();
     resumeIfNeeded();
@@ -698,8 +705,17 @@
     }
   }
 
-  function refPills(sha, color, limit) {
+  // labels follow the Remotes / Tags toggles (in every scope)
+  function labelRefs(sha) {
     var refs = S.refsBySha.get(sha);
+    if (!refs || (S.opts.remotes && S.opts.tags)) return refs;
+    return refs.filter(function (r) {
+      return (r.kind !== 'remote' || S.opts.remotes) && (r.kind !== 'tag' || S.opts.tags);
+    });
+  }
+
+  function refPills(sha, color, limit) {
+    var refs = labelRefs(sha);
     if (!refs || !refs.length) return '';
     var head = S.meta.head;
     var html = '';
@@ -797,9 +813,24 @@
     if (r < 0 || r >= D.n) return;
     S.pendingSelSha = null; // the user's choice wins over a selection restored by a refresh
     S.selected = r;
+    announce(r);
     ensureVisible(r, opts.center);
     if (opts.open || !details.hidden) showDetails(r);
     schedule();
+  }
+
+  // screen readers: say which commit the keyboard selection landed on
+  var liveEl = $('live');
+  var announceTimer = 0;
+  function announce(r) {
+    clearTimeout(announceTimer);
+    announceTimer = setTimeout(function () {
+      if (r >= D.n) return;
+      var refs = labelRefs(D.shas[r]);
+      liveEl.textContent = D.subj[r] + ', by ' + D.author[r] + ', ' + relTime(D.at[r]) +
+        (refs && refs.length ? ', ' + refs.map(function (x) { return x.name; }).join(', ') : '') +
+        '. Commit ' + D.shas[r].slice(0, 7) + ', ' + (r + 1) + ' of ' + D.n + '.';
+    }, 250);
   }
 
   function selectSha(sha, center) {
@@ -927,12 +958,14 @@
       var blocks = 5, na = tot ? Math.round(blocks * (a || 0) / tot) : 0, nd = tot ? Math.min(blocks - na, Math.round(blocks * (d || 0) / tot)) : 0;
       var bar = '';
       for (var i = 0; i < blocks; i++) bar += '<i class="' + (i < na ? 'a' : i < na + nd ? 'd' : '') + '"></i>';
-      var num = a === null ? '<span class="muted">binary</span>' : '<span class="a">+' + a + '</span><span class="d">−' + d + '</span>';
+      var num = f.status ? '<span class="muted">' + esc({ A: 'added', D: 'deleted', M: 'modified', T: 'type changed' }[f.status[0]] || f.status) + '</span>'
+        : a === null ? '<span class="muted">binary</span>' : '<span class="a">+' + a + '</span><span class="d">−' + d + '</span>';
       var path = f.from ? f.from + ' → ' + f.path : f.path;
       return '<li title="' + esc(path) + '"><span class="path"><bdi>' + esc(path) + '</bdi></span><span class="num">' + num + '</span><span class="bar">' + bar + '</span></li>';
     }).join('');
     if (!res.files.length) html = '<li class="muted">No changes' + (isMerge ? ' against the first parent' : '') + '</li>';
     if (res.truncated) html += '<li class="muted">… and ' + (res.total - res.files.length) + ' more files</li>';
+    if (res.limited) html += '<li class="muted">Line counts unavailable: the file contents are not in this (partial) clone, and gitgraph never downloads them.</li>';
     detailsBody.querySelector('.files').innerHTML = html;
     detailsBody.querySelector('.files-sum').innerHTML = res.total + (res.total === 1 ? ' file' : ' files') +
       ' · <span style="color:var(--add)">+' + adds + '</span> <span style="color:var(--del)">−' + dels + '</span>' +
@@ -969,7 +1002,8 @@
       '<div class="tt-sub">' + esc(absTime(D.at[r])) + '</div></div></div>' +
       '<div class="tt-sub">' + esc(sha) + '</div>' +
       (pills ? '<div class="tt-refs">' + pills + '</div>' : '') +
-      '<div class="tt-msg"><span class="first">' + esc(D.subj[r]) + '</span><span class="rest"></span></div>';
+      '<div class="tt-msg"><span class="first">' + esc(D.subj[r]) + '</span><span class="rest"></span></div>' +
+      '<div class="tt-more" hidden>Message continues — click the commit to read all of it</div>';
     tooltip.hidden = false;
     placeTooltip(anchorX, anchorY);
     getDetails(sha).then(function (d) {
@@ -978,6 +1012,10 @@
       tooltip.querySelector('.first').textContent = lines[0];
       var rest = lines.slice(1).join('\n').replace(/^\n+/, '');
       tooltip.querySelector('.rest').textContent = rest ? '\n\n' + rest : '';
+      var msg = tooltip.querySelector('.tt-msg');
+      var clipped = msg.scrollHeight > msg.clientHeight + 2;
+      msg.classList.toggle('clipped', clipped);
+      tooltip.querySelector('.tt-more').hidden = !clipped;
       placeTooltip(anchorX, anchorY);
     }).catch(function () { /* keep the subject */ });
   }
@@ -1119,7 +1157,8 @@
       e.preventDefault(); searchInput.focus(); searchInput.select(); return;
     }
     if (!overlay.hidden) {
-      if (e.key === 'Escape' || e.key === '?') { overlay.hidden = true; e.preventDefault(); }
+      if (e.key === 'Escape' || e.key === '?') { closeHelp(); e.preventDefault(); }
+      else if (e.key === 'Tab') e.preventDefault(); // keep focus inside the dialog
       return;
     }
     // let focused buttons and links handle their own activation keys
@@ -1158,13 +1197,21 @@
       case 'r': reloadAll(true); break;
       case 'n': stepMatch(1); break;
       case 'N': stepMatch(-1); break;
-      case '?': overlay.hidden = false; break;
+      case '?': openHelp(); break;
       default: return;
     }
     e.preventDefault();
   });
-  $('help').addEventListener('click', function () { overlay.hidden = false; });
-  overlay.addEventListener('click', function (e) { if (e.target === overlay) overlay.hidden = true; });
+  function openHelp() {
+    overlay.hidden = false;
+    overlay.querySelector('.help-card').focus();
+  }
+  function closeHelp() {
+    overlay.hidden = true;
+    viewport.focus({ preventScroll: true });
+  }
+  $('help').addEventListener('click', openHelp);
+  overlay.addEventListener('click', function (e) { if (e.target === overlay) closeHelp(); });
 
   // --------------------------------------------------------------- search
   var searchTimer = 0;
@@ -1175,7 +1222,7 @@
       d.email[r].toLowerCase().indexOf(q) !== -1 ||
       (q.length >= 4 && d.shas[r].indexOf(q) === 0);
     if (!hit) {
-      var refs = S.refsBySha.get(d.shas[r]);
+      var refs = labelRefs(d.shas[r]);
       if (refs) for (var i = 0; i < refs.length; i++) if (refs[i].name.toLowerCase().indexOf(q) !== -1) { hit = true; break; }
     }
     if (hit) {
@@ -1206,14 +1253,27 @@
     recomputeMatches();
   }
   function updateSearchCount() {
-    if (!S.query) { searchCount.textContent = ''; return; }
+    if (!S.query) { searchCount.textContent = ''; searchCount.title = ''; return; }
     var total = D.matches.length;
-    searchCount.textContent = total ? ((S.matchPos >= 0 ? S.matchPos + 1 : 0) + '/' + total.toLocaleString()) : 'no matches';
+    var partial = S.paused || (S.loading && !D.done);
+    searchCount.textContent = (total ? ((S.matchPos >= 0 ? S.matchPos + 1 : 0) + '/' + total.toLocaleString()) : 'no matches') +
+      (S.paused ? ' so far' : '');
+    searchCount.title = partial ? 'Only the history loaded so far is searched. Press Enter at the last match to load and search the rest.' : '';
+  }
+
+  // search the whole history: stop pausing the stream (huge repositories)
+  function loadEverything() {
+    if (S.loadAll || !S.paused) return false;
+    S.loadAll = true;
+    toast('Loading the rest of the history to search it…', 2500);
+    resumeIfNeeded();
+    return true;
   }
   function stepMatch(dir) {
-    if (!D.matches.length) return;
     var cur = S.selected;
     var m = D.matches, pos = -1;
+    if (dir > 0 && S.paused && (!m.length || m[m.length - 1] <= cur)) { loadEverything(); return; }
+    if (!m.length) return;
     if (dir > 0) {
       for (var i = 0; i < m.length; i++) if (m[i] > cur) { pos = i; break; }
       if (pos < 0) pos = 0;
@@ -1241,8 +1301,9 @@
     var rem = $('toggle-remotes'), tags = $('toggle-tags');
     rem.setAttribute('aria-pressed', String(S.opts.remotes));
     tags.setAttribute('aria-pressed', String(S.opts.tags));
-    rem.disabled = !all;
-    tags.disabled = !all;
+    // outside "all branches" they only filter the labels
+    rem.title = all ? 'Show remote-tracking branches' : 'Show remote branch labels';
+    tags.title = all ? 'Show tags' : 'Show tag labels';
     if (scopeSel.value !== S.opts.scope) scopeSel.value = S.opts.scope;
   }
 
@@ -1304,18 +1365,20 @@
   }
 
   var metaGen = 0;
+  // resolves to 'applied', 'stale' (a newer reload took over) or 'failed'
   function reloadAll(keep) {
     var my = ++metaGen;
     return fetchJSON('api/meta').then(function (meta) {
-      if (my !== metaGen) return false; // a newer reload is already on its way
+      if (my !== metaGen) return 'stale';
       applyMeta(meta);
       load(keep, true);
-      return true;
+      return 'applied';
     }).catch(function (err) {
+      if (my !== metaGen) return 'stale';
       if (D.n) toast('Could not refresh: ' + err.message, 6000);
       else { D.error = err.message; updateEmpty(); }
       loadingEl.hidden = true;
-      return false;
+      return 'failed';
     });
   }
 
@@ -1329,12 +1392,20 @@
     // baseline: the refs the page was built from; 'hello' on (re)connect only
     // matters if something changed in between
     var lastSig = S.meta && S.meta.signature || null;
+    var retryTimer = 0;
     function changed(ev) {
-      var differs = lastSig !== null && ev.data !== lastSig;
-      lastSig = ev.data;
-      if (differs) {
-        reloadAll(true).then(function (applied) { if (applied) toast('Repository changed — graph updated'); });
-      }
+      var sig = ev.data;
+      if (lastSig === null) { lastSig = sig; return; }
+      if (sig === lastSig) return;
+      clearTimeout(retryTimer);
+      reloadAll(true).then(function (result) {
+        if (result === 'applied') {
+          lastSig = sig; // only now: a failed refresh is retried below
+          toast('Repository changed — graph updated');
+        } else if (result === 'failed') {
+          retryTimer = setTimeout(function () { changed({ data: sig }); }, 3000);
+        }
+      });
     }
     es.addEventListener('hello', changed);
     es.addEventListener('refs', changed);

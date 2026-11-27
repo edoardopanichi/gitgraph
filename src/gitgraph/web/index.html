@@ -63,9 +63,10 @@
 </main>
 
 <div id="tooltip" class="tooltip" hidden></div>
+<div id="live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 <div id="toast" class="toast" hidden></div>
 <div id="overlay" class="overlay" hidden>
-  <div class="help-card" role="dialog" aria-label="Keyboard shortcuts">
+  <div class="help-card" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" tabindex="-1">
     <h2>Keyboard shortcuts</h2>
     <dl>
       <dt><kbd>↑</kbd> <kbd>↓</kbd> / <kbd>k</kbd> <kbd>j</kbd></dt><dd>Previous / next commit</dd>

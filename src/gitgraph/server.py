@@ -276,6 +276,60 @@ def _page_id(q: Dict[str, List[str]]) -> str:
     return value if _PAGE_RE.match(value) else ""
 
 
+def _client_gone(sock: socket.socket) -> bool:
+    """True when the peer closed the connection (it never sends anything more)."""
+    try:
+        readable, _, _ = select.select([sock], [], [], 0)
+        return bool(readable) and not sock.recv(4096)
+    except OSError:
+        return True
+
+
+class _PipeReader:
+    """``read(timeout) -> bytes | None``: a chunk, b"" at EOF, None on timeout.
+
+    POSIX can select() on the pipe. Windows can't, so there a thread does the
+    blocking reads into a small queue (keeping git's back-pressure); close()
+    lets that thread finish even if nobody reads any more.
+    """
+
+    def __init__(self, fd: int, threaded: Optional[bool] = None) -> None:
+        self.fd = fd
+        self._closed = threading.Event()
+        self._chunks: "Optional[queue.Queue[bytes]]" = None
+        if os.name == "nt" if threaded is None else threaded:
+            self._chunks = queue.Queue(maxsize=4)
+            threading.Thread(target=self._pump, name="gitgraph-log-reader", daemon=True).start()
+
+    def _pump(self) -> None:
+        assert self._chunks is not None
+        while not self._closed.is_set():
+            try:
+                chunk = os.read(self.fd, 1 << 16)
+            except OSError:
+                chunk = b""
+            while not self._closed.is_set():
+                try:
+                    self._chunks.put(chunk, timeout=0.5)
+                    break
+                except queue.Full:
+                    continue
+            if not chunk:
+                return
+
+    def read(self, timeout: float) -> Optional[bytes]:
+        if self._chunks is None:
+            ready, _, _ = select.select([self.fd], [], [], timeout)
+            return os.read(self.fd, 1 << 16) if ready else None
+        try:
+            return self._chunks.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+    def close(self) -> None:
+        self._closed.set()
+
+
 def _repo_name(path: str) -> str:
     trimmed = path.rstrip("/\\")
     name = os.path.basename(trimmed)
@@ -440,24 +494,26 @@ class Handler(BaseHTTPRequestHandler):
         assert proc.stdout is not None
         fd = proc.stdout.fileno()
         sock = self.connection
+        reader: Optional[_PipeReader] = None
         try:
             self._headers(200, "text/plain; charset=utf-8")
+            # Notice a client that went away even while git is still walking
+            # history and has not written anything yet (then git is killed).
+            reader = _PipeReader(fd)
             while True:
-                if os.name != "nt":
-                    # notice a client that went away even while git is still
-                    # walking history and has not written anything yet
-                    ready, _, _ = select.select([fd, sock], [], [], 1.0)
-                    if sock in ready and not sock.recv(4096):
+                chunk = reader.read(1.0)
+                if chunk is None:  # nothing from git yet
+                    if _client_gone(sock):
                         return
-                    if fd not in ready:
-                        continue
-                chunk = os.read(fd, 1 << 16)
+                    continue
                 if not chunk:
                     break
                 self.wfile.write(chunk)
             rc = proc.wait()
             self.wfile.write(b"\x1eEND\t%d\n" % rc)
         finally:
+            if reader is not None:
+                reader.close()
             if proc.poll() is None:
                 proc.kill()
             proc.wait()
