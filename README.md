@@ -135,12 +135,12 @@ node --test tests/js/*.test.js   # JavaScript layout tests only
 
 ```mermaid
 flowchart LR
-    CLI["gitgraph CLI<br/>cli.py"] -->|spawns, detached| SRV["local HTTP server<br/>server.py (127.0.0.1, random token)"]
-    CLI -->|opens| WIN["app window / tab<br/>(Chromium --app or default browser)"]
-    SRV -->|git log, for-each-ref, show, diff-tree| GIT[(git repository)]
-    WIN -->|GET api/log (streamed)| SRV
-    WIN -->|GET api/meta, api/commit, api/files| SRV
-    SRV -->|SSE api/events: repo changed| WIN
+    CLI["gitgraph CLI<br/>cli.py"] -->|"spawns, detached"| SRV["local HTTP server<br/>server.py (127.0.0.1, random token)"]
+    CLI -->|"opens"| WIN["app window / tab<br/>(Chromium --app or default browser)"]
+    SRV -->|"git log, for-each-ref, show, diff-tree"| GIT[("git repository")]
+    WIN -->|"GET api/log (streamed)"| SRV
+    WIN -->|"GET api/meta, api/commit, api/files"| SRV
+    SRV -->|"SSE api/events: repo changed"| WIN
     WIN --- LAY["layout.js<br/>incremental lane layout"]
     WIN --- APP["app.js<br/>canvas graph + virtual rows"]
 ```

@@ -71,8 +71,8 @@ def demo_repo(tmp_path_factory):
     for i, name in enumerate(["port-sides", "routed-links", "a-really-long-feature-branch-name-for-layout-tests"]):
         r.git("checkout", "-q", "-b", "feature/" + name, "development")
         r.commit("wip on " + name, {"src/%s.js" % name: "// %d\n" % i})
-        r.commit("XGraph 1.%d.0: %s with a subject long enough to need an ellipsis in narrow windows" % (7 + i, name),
-                 {"src/%s.js" % name: "// %d\n// done\n" % i}, author=("Gabriel Lopes", "gabriel@example.com"))
+        r.commit("Release 1.%d.0: %s with a subject long enough to need an ellipsis in narrow windows" % (7 + i, name),
+                 {"src/%s.js" % name: "// %d\n// done\n" % i}, author=("Bob Example", "bob@example.com"))
         r.git("tag", "v1.%d.0" % (7 + i))
         r.git("checkout", "-q", "development")
         r.merge("feature/" + name, msg="Merge feature/%s into development (v1.%d.0)" % (name, 7 + i))
