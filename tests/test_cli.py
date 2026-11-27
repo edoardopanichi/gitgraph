@@ -199,3 +199,38 @@ def test_failed_app_window_falls_back(monkeypatch, tmp_path):
     while not opened and time.time() < deadline:
         time.sleep(0.05)
     assert opened == ["http://x/"]
+
+
+def test_tab_mode_link_works(repo, tmp_path):
+    """--tab hands the one-time link to the system browser; it must still be valid."""
+    status_file = tmp_path / "status.txt"
+    # Like a real browser, the opener returns at once and the page loads a
+    # moment later (that is when a replaced link would already be dead).
+    fetcher = make_program(tmp_path, "fetch-browser", (
+        "import subprocess, sys, time, urllib.request\n"
+        "if sys.argv[1] != '--later':\n"
+        "    subprocess.Popen([sys.executable, __file__, '--later', sys.argv[-1]])\n"
+        "    sys.exit(0)\n"
+        "time.sleep(0.5)\n"
+        "try:\n"
+        "    with urllib.request.urlopen(sys.argv[-1], timeout=10) as r:\n"
+        "        body = r.read().decode('utf-8', 'replace')\n"
+        "        result = '%%d %%s' %% (r.status, 'gitgraph' in body)\n"
+        "except Exception as exc:\n"
+        "    result = 'error %%s' %% exc\n"
+        "open(%r, 'w').write(result)\n" % str(status_file)
+    ))
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "gitgraph", str(repo.path), "--tab", "--foreground"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        env=_env(BROWSER=str(fetcher), GITGRAPH_STARTUP_TIMEOUT="20"),
+    )
+    try:
+        deadline = time.time() + 20
+        while not status_file.exists() and time.time() < deadline:
+            time.sleep(0.1)
+        time.sleep(0.2)
+        assert status_file.read_text() == "200 True"  # followed the redirect to the page
+    finally:
+        proc.terminate()
+        proc.wait(10)

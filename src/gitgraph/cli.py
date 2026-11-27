@@ -6,8 +6,9 @@ import argparse
 import os
 import subprocess
 import sys
+import threading
 import time
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from . import __version__, gitdata
 
@@ -131,8 +132,11 @@ def serve(args: argparse.Namespace, repo: str) -> int:
         sys.stdout.flush()
         ready_fd = os.dup(1)
         _detach_stdio()
-    how = ""
-    if not args.no_open:
+    launched: Dict[str, str] = {}
+    opened = threading.Event()
+    if args.no_open:
+        opened.set()
+    else:
         tab_idle_s = server.lifetime.idle_s
 
         def as_tab() -> None:
@@ -156,19 +160,35 @@ def serve(args: argparse.Namespace, repo: str) -> int:
                 app_url = file_url(server.launch_file)
             except OSError:
                 pass  # fall back to passing the one-time link directly
-        kind, how = open_ui(server.launch_url, mode, on_fallback=fallback_to_tab, app_url=app_url)
-        if kind != "app":
-            as_tab()  # the browser got server.launch_url: keep that link valid
-    if args.child:
-        line = _READY + server.url + (" (%s)" % how if how else "") + "\n"
-        try:
-            os.write(ready_fd, line.encode("utf-8"))
-        finally:
-            os.close(ready_fd)
-    else:
-        print("gitgraph: %s" % repo)
-        print("  %s%s" % (server.url, "  (%s)" % how if how else ""))
-        print("  Ctrl+C to stop" + ("" if args.no_open else "; closes with its window"), flush=True)
+
+        def launch() -> None:
+            # In a thread: some openers (a $BROWSER command) only return when the
+            # browser exits, and the page must be served meanwhile.
+            try:
+                kind, how = open_ui(server.launch_url, mode, on_fallback=fallback_to_tab, app_url=app_url)
+                if kind != "app":
+                    as_tab()  # the browser got server.launch_url: keep that link valid
+                launched["how"] = how
+            finally:
+                opened.set()
+
+        threading.Thread(target=launch, name="gitgraph-open", daemon=True).start()
+
+    def report() -> None:
+        opened.wait(5.0)
+        how = launched.get("how", "" if args.no_open else "opening the browser")
+        suffix = (" (%s)" % how) if how else ""
+        if args.child:
+            try:
+                os.write(ready_fd, (_READY + server.url + suffix + "\n").encode("utf-8"))
+            finally:
+                os.close(ready_fd)
+        else:
+            print("gitgraph: %s" % repo)
+            print("  %s%s" % (server.url, "  " + suffix.strip() if suffix else ""))
+            print("  Ctrl+C to stop" + ("" if args.no_open else "; closes with its window"), flush=True)
+
+    threading.Thread(target=report, name="gitgraph-report", daemon=True).start()
     try:
         server.run()
     except KeyboardInterrupt:
