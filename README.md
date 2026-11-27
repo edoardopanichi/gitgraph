@@ -85,6 +85,13 @@ credential helper or token.)
 This installs two commands, `gitgraph` and `git-graph`; git picks up the second one, so
 `git graph` works too.
 
+To update, reinstall from the repository (`pipx upgrade` does not re-fetch git installs):
+
+```sh
+pipx install --force git+ssh://git@github.com/edoardopanichi/gitgraph.git
+gitgraph --version
+```
+
 ## Usage
 
 ```text
