@@ -18,6 +18,8 @@ them). The only network access is for author pictures, see below.
 
 ![gitgraph demo: from the terminal to the graph](docs/demo.gif)
 
+▶ [Watch the demo with sound (MP4, 1080p)](docs/demo.mp4)
+
 ![gitgraph, dark theme, hovering a merge commit](docs/screenshot-dark.png)
 
 ![gitgraph, light theme, commit details panel](docs/screenshot-light.png)
