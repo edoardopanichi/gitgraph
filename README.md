@@ -141,8 +141,15 @@ authors' profile pictures. Nothing to configure:
   up once through GitHub's public API (60 lookups/hour without a token; if `GITHUB_TOKEN`,
   `GH_TOKEN` or a logged-in `gh` CLI is already there, it is used, which also covers private
   repositories).
-- GitLab: GitLab's public avatar lookup. Pictures that GitLab would take from Gravatar are
-  ignored; only pictures uploaded to the GitLab instance are shown.
+- GitLab: GitLab is asked who wrote each author's commit, so the commit email is matched
+  against all of the user's verified emails, like on GitLab's own pages. Public projects need
+  nothing. **Private projects need a token** (an SSH key is not enough: it only works for git,
+  not for GitLab's API): `GITLAB_TOKEN` with the `read_api` scope, or a `glab auth login` for
+  that server, are used when already there (`GITLAB_TOKEN` only when `GITLAB_HOST` is unset or
+  names the repository's server). Without one, GitLab's public lookup is used, which only
+  finds authors whose *public email* in their GitLab profile is the one they commit with.
+  Pictures that GitLab would take from Gravatar are ignored; only pictures uploaded to the
+  GitLab instance are shown.
 - Other hosts, no picture, offline, rate limits: the coloured initials. No other service is
   ever contacted, and the page itself never talks to the internet (pictures go through the
   local server).
@@ -150,8 +157,8 @@ authors' profile pictures. Nothing to configure:
   (`~/Library/Caches/gitgraph`, `~/.cache/gitgraph`, `%LOCALAPPDATA%\gitgraph`). The cache is
   capped at 20 MB (least recently used pictures go first), each picture at 512 KB, and one run
   makes at most 300 lookups, so a repository with thousands of contributors can't download much.
-- Lookups send authors' email addresses to the repository's own host. Use `--no-avatars` to
-  turn the feature off.
+- Lookups send commit ids and authors' email addresses to the repository's own host, and a
+  token only to that host. Use `--no-avatars` to turn the feature off.
 
 Tip for very large repositories: `git commit-graph write --reachable` (or a recent `git gc`)
 makes the first screen appear much sooner.
