@@ -165,7 +165,7 @@ def serve(args: argparse.Namespace, repo: str) -> int:
         app_url = None
         if can_use_launch_file(mode):
             try:
-                server.launch_file = write_launch_file(server.launch_url)
+                server.launch_file = write_launch_file(server.launch_url, server.meta_name)
                 app_url = file_url(server.launch_file)
             except OSError:
                 pass  # fall back to passing the one-time link directly

@@ -153,7 +153,8 @@ authors' profile pictures. Nothing to configure:
 - Other hosts, no picture, offline, rate limits: the coloured initials. No other service is
   ever contacted, and the page itself never talks to the internet (pictures go through the
   local server).
-- Pictures are cached for 7 days ("no picture" for 1 day) in the cache folder
+- Pictures are cached for 7 days ("no picture" for 1 day, but asked again at once after you
+  log in with `gh`/`glab` or set a token) in the cache folder
   (`~/Library/Caches/gitgraph`, `~/.cache/gitgraph`, `%LOCALAPPDATA%\gitgraph`). The cache is
   capped at 20 MB (least recently used pictures go first), each picture at 512 KB, and one run
   makes at most 300 lookups, so a repository with thousands of contributors can't download much.
