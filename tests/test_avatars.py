@@ -40,12 +40,16 @@ class FakeWeb:
     def __init__(self, routes):
         self.routes = routes
         self.calls = []
+        self.bodies = []
 
     def __call__(self, req, timeout=None):
         url = req.full_url
         self.calls.append((url, dict(req.header_items())))
+        self.bodies.append(req.data)
         for prefix, answer in self.routes.items():
             if url.startswith(prefix):
+                if callable(answer):  # answer from the request (e.g. a GraphQL body)
+                    answer = answer(json.loads(req.data.decode("utf-8")) if req.data else None)
                 if isinstance(answer, Exception):
                     raise answer
                 body, ctype = answer
@@ -59,7 +63,7 @@ GITLAB = {"kind": "gitlab", "base": "https://gitlab.example.org", "path": "group
 
 def service(tmp_path, host, routes, **kw):
     web = FakeWeb(routes)
-    return avatars.AvatarService(host, str(tmp_path), github_token=kw.pop("token", ""), opener=web, **kw), web
+    return avatars.AvatarService(host, str(tmp_path), token=kw.pop("token", ""), opener=web, **kw), web
 
 
 @pytest.mark.parametrize("url,expected", [
@@ -127,6 +131,94 @@ def test_gitlab_ignores_gravatar_and_caches_the_miss(tmp_path):
     calls = len(web.calls)
     assert svc.get("erin@example.com") is None and len(web.calls) == calls  # the miss is cached
     assert svc.get("frank@example.com")[1] == "image/png"
+
+
+GRAPHQL = "https://gitlab.example.org/api/graphql"
+
+
+def commit_answer(sha, avatar=None, email="x@example.com", project=True):
+    """A GitLab GraphQL answer for the commit-author query."""
+    if not project:
+        return json.dumps({"data": {"project": None}}).encode(), "application/json"
+    author = {"avatarUrl": avatar} if avatar else None
+    commit = {"sha": sha, "authorEmail": email, "author": author}
+    return (json.dumps({"data": {"project": {"repository": {"tree": {"lastCommit": commit}}}}}).encode(),
+            "application/json")
+
+
+def test_gitlab_finds_the_author_of_the_commit(tmp_path):
+    sha = "e" * 40
+    svc, web = service(tmp_path, GITLAB, {
+        GRAPHQL: lambda q: commit_answer(q["variables"]["sha"], "/uploads/-/system/user/avatar/3/me.png"),
+        "https://gitlab.example.org/uploads/": (png(), "image/png"),
+    }, token="gl-t0ken")
+    assert svc.get("private-commit-email@example.com", sha)[1] == "image/png"
+    query = json.loads(web.bodies[0].decode("utf-8"))
+    assert query["variables"] == {"project": "group/app", "sha": sha}
+    assert [u for u, _ in web.calls] == [GRAPHQL, "https://gitlab.example.org/uploads/-/system/user/avatar/3/me.png"]
+    assert all(h.get("Authorization") == "Bearer gl-t0ken" for _, h in web.calls)  # same server only
+
+
+def test_gitlab_commit_without_a_user_is_a_cached_miss(tmp_path):
+    svc, web = service(tmp_path, GITLAB, {GRAPHQL: lambda q: commit_answer(q["variables"]["sha"])})
+    assert svc.get("stranger@example.com", "f" * 40) is None
+    assert [u for u, _ in web.calls] == [GRAPHQL]  # GitLab answered: no email lookup
+    assert svc.get("stranger@example.com", "f" * 40) is None and len(web.calls) == 1
+
+
+def test_gitlab_falls_back_to_the_public_email_lookup(tmp_path):
+    svc, web = service(tmp_path, GITLAB, {
+        GRAPHQL: lambda q: commit_answer("", project=False),  # private project, no token
+        "https://gitlab.example.org/api/v4/avatar?email=gina": (
+            json.dumps({"avatar_url": "/uploads/-/system/user/avatar/5/g.png"}).encode(), "application/json"),
+        "https://gitlab.example.org/uploads/": (png(), "image/png"),
+    })
+    assert svc.get("gina@example.com", "1" * 40)[1] == "image/png"
+    assert [u.split("?")[0] for u, _ in web.calls] == [
+        GRAPHQL, "https://gitlab.example.org/api/v4/avatar", "https://gitlab.example.org/uploads/-/system/user/avatar/5/g.png"]
+    assert not any("Authorization" in h for _, h in web.calls)
+
+
+def test_gitlab_rejected_token_is_dropped(tmp_path):
+    rejected = urllib.error.HTTPError(GRAPHQL, 401, "unauthorized", {}, None)
+    svc, web = service(tmp_path, GITLAB, {
+        GRAPHQL: rejected,
+        "https://gitlab.example.org/api/v4/avatar": (json.dumps({"avatar_url": None}).encode(), "application/json"),
+    }, token="expired")
+    assert svc.get("hal@example.com", "2" * 40) is None
+    assert web.calls[0][1].get("Authorization") == "Bearer expired"
+    assert "Authorization" not in web.calls[1][1]  # the email lookup ran without it
+    assert svc.get("ida@example.com", "3" * 40) is None
+    assert "Authorization" not in web.calls[2][1]  # and so does everything after
+
+
+def test_gitlab_empty_commit_is_not_taken_for_another(tmp_path):
+    # GitLab names the last commit that changed files: for an empty commit, an older one
+    svc, web = service(tmp_path, GITLAB, {
+        GRAPHQL: lambda q: commit_answer("9" * 40, "/uploads/other.png", email="someone-else@example.com"),
+        "https://gitlab.example.org/api/v4/avatar": (json.dumps({"avatar_url": None}).encode(), "application/json"),
+    })
+    assert svc.get("jo@example.com", "4" * 40) is None
+    assert not any("/uploads/" in u for u, _ in web.calls)
+
+
+def test_gitlab_token_sources(tmp_path, monkeypatch):
+    from conftest import make_program
+    glab = make_program(tmp_path, "glab", (
+        "import os, sys\n"
+        "assert 'GITLAB_TOKEN' not in os.environ\n"  # gitgraph must not let glab echo the variable
+        "if sys.argv[1:] == ['config', 'get', 'token', '--host', 'gitlab.example.org']:\n"
+        "    print('from-glab')\n"))
+    monkeypatch.setenv("PATH", str(glab.parent))
+    for var in ("GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN", "GITLAB_HOST", "GL_HOST"):
+        monkeypatch.delenv(var, raising=False)
+    assert avatars._gitlab_token("gitlab.example.org") == "from-glab"
+    assert avatars._gitlab_token("other.example.org") is None
+    monkeypatch.setenv("GITLAB_TOKEN", "from-env")
+    assert avatars._gitlab_token("gitlab.example.org") == "from-env"
+    monkeypatch.setenv("GITLAB_HOST", "https://gitlab.com")  # the variable belongs to another server
+    assert avatars._gitlab_token("gitlab.example.org") == "from-glab"
+    assert avatars._gitlab_token("gitlab.com") == "from-env"
 
 
 def test_rejects_non_images_and_huge_files(tmp_path):

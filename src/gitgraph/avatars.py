@@ -4,8 +4,13 @@
   URL. Other emails are resolved through the public REST API (one request
   per author, cached); a token is used only if one is already around
   (``GITHUB_TOKEN`` / ``GH_TOKEN`` or a logged-in ``gh`` CLI).
-* GitLab (gitlab.com or self-hosted): the public ``/api/v4/avatar`` lookup.
-  Gravatar answers are ignored: only pictures people uploaded to the host.
+* GitLab (gitlab.com or self-hosted): GitLab is asked who wrote the commit
+  (GraphQL), which matches the commit email against all of a user's verified
+  emails, like GitLab's own pages. Private projects need a token the user
+  already has (``GITLAB_TOKEN`` or a ``glab auth login`` for that server). If
+  the project is not visible, the ``/api/v4/avatar`` lookup is used, which
+  only knows public profile emails. Gravatar answers are ignored: only
+  pictures people uploaded to the host.
 
 Nothing else is ever contacted: other hosts and failures (offline, private
 instance, rate limit) simply keep the initials. Results, including misses,
@@ -109,15 +114,55 @@ def _github_token() -> Optional[str]:
     return token if out.returncode == 0 and token else None
 
 
+_GITLAB_TOKEN_VARS = ("GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN")  # the ones glab reads
+
+
+def _gitlab_token(api_host: str) -> Optional[str]:
+    """A token the user already has for this GitLab server; never asks for one.
+
+    ``$GITLAB_TOKEN`` (or glab's other variables) is used only when ``$GITLAB_HOST``
+    is unset or names this server, so a token is never sent to another server.
+    Otherwise the token of a ``glab auth login`` for this server, if any.
+    """
+    api_host = api_host.lower()
+    wanted = os.environ.get("GITLAB_HOST") or os.environ.get("GL_HOST") or ""
+    wanted = urllib.parse.urlsplit(wanted if "//" in wanted else "//" + wanted).hostname or ""
+    if not wanted or wanted.lower() == api_host:
+        for var in _GITLAB_TOKEN_VARS:
+            if os.environ.get(var):
+                return os.environ[var]
+    glab = shutil.which("glab")
+    if not glab:
+        return None
+    # without the variables, glab would report them for any --host
+    env = {k: v for k, v in os.environ.items() if k not in _GITLAB_TOKEN_VARS}
+    try:
+        out = subprocess.run([glab, "config", "get", "token", "--host", api_host], stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=3, env=env,
+                             **gitdata._POPEN_FLAGS)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    token = out.stdout.decode("ascii", "ignore").strip()
+    return token if out.returncode == 0 and token else None
+
+
+_COMMIT_AUTHOR_QUERY = (
+    "query($project: ID!, $sha: String!) { project(fullPath: $project) { repository {"
+    " tree(ref: $sha) { lastCommit { sha authorEmail author { avatarUrl } } } } } }"
+)
+
+
 class AvatarService:
     """Looks up and caches author pictures. Thread-safe; ``get`` may block on the network."""
 
-    def __init__(self, host: Dict[str, str], cache_dir: str, github_token: Optional[str] = None,
+    def __init__(self, host: Dict[str, str], cache_dir: str, token: Optional[str] = None,
                  opener=None) -> None:
+        """``token``: None finds one the user already has (env, gh/glab login) on first use;
+        "" means no token."""
         self.host = host
         self.cache_dir = os.path.join(cache_dir, "avatars")
-        self._token = github_token
-        self._token_checked = github_token is not None
+        self._token = token
+        self._token_checked = token is not None
         self._open = opener or urllib.request.urlopen
         self._lock = threading.Lock()
         self._inflight: Dict[str, threading.Event] = {}
@@ -215,8 +260,9 @@ class AvatarService:
             total -= size
 
     # ---- network -------------------------------------------------------
-    def _request(self, url: str, headers: Optional[Dict[str, str]] = None, max_bytes: int = MAX_BYTES):
-        req = urllib.request.Request(url, headers=dict({"User-Agent": _USER_AGENT}, **(headers or {})))
+    def _request(self, url: str, headers: Optional[Dict[str, str]] = None, max_bytes: int = MAX_BYTES,
+                 body: Optional[bytes] = None):
+        req = urllib.request.Request(url, data=body, headers=dict({"User-Agent": _USER_AGENT}, **(headers or {})))
         with self._net:
             with self._open(req, timeout=TIMEOUT_S) as res:
                 data = res.read(max_bytes + 1)
@@ -225,11 +271,27 @@ class AvatarService:
                 ctype = (res.headers.get("Content-Type") or "").split(";")[0].strip().lower()
                 return data, ctype, res.headers
 
+    def _host_token(self) -> Optional[str]:
+        if not self._token_checked:
+            if self.host["kind"] == "github":
+                self._token = _github_token()
+            else:
+                self._token = _gitlab_token(urllib.parse.urlsplit(self.host["base"]).hostname or "")
+            self._token_checked = True
+        return self._token or None
+
+    def _auth(self, url: str) -> Dict[str, str]:
+        """The token header, only for requests to the host's own server."""
+        token = self._host_token()
+        same = urllib.parse.urlsplit(url).netloc.lower() == urllib.parse.urlsplit(self.host["base"]).netloc.lower()
+        return {"Authorization": "Bearer " + token} if token and same else {}
+
     def _download_image(self, url: str) -> Optional[Tuple[bytes, str]]:
         parts = urllib.parse.urlsplit(url)
         if parts.scheme != "https" or _GRAVATAR.search(parts.hostname or ""):
             return None
-        data, ctype, _ = self._request(url)
+        # a private GitLab server may serve pictures only to signed-in users
+        data, ctype, _ = self._request(url, self._auth(url) if self.host["kind"] == "gitlab" else None)
         if ctype not in IMAGE_TYPES or not data:
             return None
         return data, ctype
@@ -243,13 +305,8 @@ class AvatarService:
             return "https://github.com/%s.png?size=80" % urllib.parse.quote(login)
         if not sha or time.time() < self._api_blocked_until:
             raise _NoAnswer()
-        if not self._token_checked:
-            self._token = _github_token()
-            self._token_checked = True
-        headers = {"Accept": "application/vnd.github+json"}
-        if self._token:
-            headers["Authorization"] = "Bearer " + self._token
         url = "%s/repos/%s/commits/%s" % (self.host["base"], self.host["path"], sha)
+        headers = dict({"Accept": "application/vnd.github+json"}, **self._auth(url))
         try:
             data, _, _ = self._request(url, headers, max_bytes=4 * 1024 * 1024)
         except urllib.error.HTTPError as exc:
@@ -264,9 +321,49 @@ class AvatarService:
         avatar = author.get("avatar_url")
         return avatar + ("&" if "?" in avatar else "?") + "s=80" if avatar else None
 
-    def _gitlab_avatar_url(self, email: str) -> Optional[str]:
+    def _gitlab_commit_author(self, email: str, sha: str) -> Tuple[bool, Optional[str]]:
+        """Ask GitLab who wrote ``sha``: it matches the commit email against all of a
+        user's verified emails, like its own web pages do. ``(answered, avatar URL)``;
+        not answered (project not visible, old server, ...) means: try the email lookup."""
+        url = self.host["base"] + "/api/graphql"
+        body = json.dumps({"query": _COMMIT_AUTHOR_QUERY,
+                           "variables": {"project": self.host["path"], "sha": sha}}).encode("utf-8")
+        headers = dict({"Content-Type": "application/json", "Accept": "application/json"}, **self._auth(url))
+        try:
+            data, _, _ = self._request(url, headers, max_bytes=64 * 1024, body=body)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 401 and "Authorization" in headers:
+                _debug("the GitLab token was rejected (expired?): continuing without it")
+                self._token = ""
+                return False, None
+            if exc.code in (403, 404, 405):  # GraphQL off or blocked: the email lookup may still work
+                _debug("GitLab GraphQL unavailable (HTTP %s)" % exc.code)
+                return False, None
+            raise
+        answer = json.loads(data.decode("utf-8")) or {}
+        project = (answer.get("data") or {}).get("project")
+        if not project:
+            _debug("%s: project %s not visible%s" % (
+                email, self.host["path"], "" if self._token else " (private? set GITLAB_TOKEN or run glab auth login)"))
+            return False, None
+        commit = ((project.get("repository") or {}).get("tree") or {}).get("lastCommit") or {}
+        same = commit.get("sha") == sha or (commit.get("authorEmail") or "").lower() == email.lower()
+        if not same:  # e.g. an empty commit: GitLab names an earlier one
+            return False, None
+        avatar = (commit.get("author") or {}).get("avatarUrl")
+        if not avatar:
+            return True, None  # GitLab knows no user with this email
+        return True, urllib.parse.urljoin(self.host["base"] + "/", avatar)
+
+    def _gitlab_avatar_url(self, email: str, sha: Optional[str] = None) -> Optional[str]:
+        if sha:
+            answered, avatar = self._gitlab_commit_author(email, sha)
+            if answered:
+                return avatar
+        # only matches a user's public profile email
         url = "%s/api/v4/avatar?%s" % (self.host["base"], urllib.parse.urlencode({"email": email, "size": 80}))
-        data, ctype, _ = self._request(url, {"Accept": "application/json"}, max_bytes=64 * 1024)
+        data, ctype, _ = self._request(url, dict({"Accept": "application/json"}, **self._auth(url)),
+                                       max_bytes=64 * 1024)
         avatar = (json.loads(data.decode("utf-8")) or {}).get("avatar_url")
         if not avatar:
             return None
@@ -276,7 +373,7 @@ class AvatarService:
         if self.host["kind"] == "github":
             url = self._github_avatar_url(email, sha)
         else:
-            url = self._gitlab_avatar_url(email)
+            url = self._gitlab_avatar_url(email, sha)
         return self._download_image(url) if url else None
 
     # ---- public --------------------------------------------------------
