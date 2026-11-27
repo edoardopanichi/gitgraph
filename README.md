@@ -164,6 +164,8 @@ node --test tests/js/*.test.js   # JavaScript layout tests only
 - `tests/test_gitdata.py`, `test_server.py`, `test_cli.py`: git access, HTTP API, security
   checks, server lifetime, detached launch.
 - `tests/js/`: layout invariants on hundreds of randomized histories (needs Node.js).
+- `tests/test_large_repo.py`: the standard large-repository check, opt-in with
+  `pytest -m large` (clones git/git, ~86k commits, and drives every feature with timings).
 - `tests/test_ui.py`: drives headless Chrome (needs Node.js >= 20 and a Chromium browser)
   through load, hover, details, search, help, theme, keyboard and filters at three window sizes,
   and runs a layout audit (`tests/e2e/audit.js`) after each step: text cut off without an

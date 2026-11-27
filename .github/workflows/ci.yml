@@ -66,6 +66,36 @@ jobs:
             echo "::notice::Tag ${GITHUB_REF_NAME} is not on main: skipping Windows and macOS."
           fi
 
+  large-repo:
+    name: Large repository (git/git, Linux)
+    needs: tag-on-main
+    if: needs.tag-on-main.outputs.on_main == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: browser-actions/setup-chrome@v1
+        id: chrome
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Large repository check (clones git/git)
+        run: python -m pytest -m large -v -s tests/test_large_repo.py
+        env:
+          GITGRAPH_TEST_CHROME: ${{ steps.chrome.outputs.chrome-path }}
+          GITGRAPH_SHOTS: ${{ runner.temp }}/screenshots
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots-large-repo
+          path: ${{ runner.temp }}/screenshots
+          if-no-files-found: ignore
+
   windows-macos:
     name: ${{ matrix.os }} / Python ${{ matrix.python }}
     needs: tag-on-main

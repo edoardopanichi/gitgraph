@@ -40,3 +40,6 @@ gitgraph = ["web/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# the large-repository check clones git/git: run it with `pytest -m large`
+addopts = "-m 'not large'"
+markers = ["large: clones and drives a large real repository (git/git); opt-in"]

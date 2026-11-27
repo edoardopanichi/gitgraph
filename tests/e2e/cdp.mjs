@@ -1,7 +1,7 @@
 // Drive a headless Chromium over the DevTools protocol (no dependencies).
 //   node tests/e2e/cdp.mjs <chrome> <url> <steps.json> [screenshot-dir]
 // Prints {"results": {...}, "logs": [...]} as JSON. Steps (all optional keys):
-//   {"until": "js", "timeout": ms}  wait until the expression is truthy
+//   {"until": "js", "timeout": ms, "name": "key"}  wait until truthy; results[key] = ms since navigation
 //   {"eval": "js", "name": "key"}   evaluate, store the value in results[name]
 //   {"wait": ms}
 //   {"move": [x, y]} / {"click": [x, y]} / {"moveEval": "js -> [x,y] JSON"} / {"clickEval": ...}
@@ -74,6 +74,7 @@ await send('Runtime.enable');
 await send('Log.enable');
 await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: plan.dpr || 1, mobile: false });
 await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: plan.dark ? 'dark' : 'light' }] });
+const t0 = Date.now();
 await send('Page.navigate', { url });
 
 const results = {};
@@ -88,6 +89,7 @@ try {
         await sleep(25);
       }
       if (!ok) throw new Error('timed out waiting for: ' + s.until);
+      if (s.name && !s.eval) results[s.name] = Date.now() - t0;
     }
     if (s.eval) results[s.name || s.eval.slice(0, 40)] = await evaluate(s.eval);
     for (const kind of ['moveEval', 'clickEval']) {

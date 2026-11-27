@@ -24,6 +24,18 @@ GITGRAPH_SHOTS=/tmp/shots .venv/bin/python -m pytest tests/test_ui.py   # keep U
 | `tests/test_avatars.py` | remote parsing, GitHub/GitLab lookups through a fake web, cache limits |
 | `tests/js/layout.test.js` | lane layout invariants on hundreds of random histories, query correctness, speed |
 | `tests/test_ui.py` | real headless Chrome: every feature at 5 window sizes and both themes + layout audit |
+| `tests/test_large_repo.py` | **standard large-repo check** (opt-in, `pytest -m large`): clones git/git and drives every feature on 86k commits, with timings and the audit |
+
+Run the large-repository check before every release and after any change to loading, layout,
+drawing or labels (CI runs it on tags):
+
+```sh
+pytest -m large -v -s                                   # clones git/git to a temp dir (~40 s), deletes it
+GITGRAPH_LARGE_REPO=/path/to/git pytest -m large -v -s  # reuse a clone you keep
+```
+
+It prints the timings (reference on a 2024 laptop: first rows ~0.6 s, fully loaded ~2.7 s for
+86,446 commits / 282 lanes) - compare them on each OS.
 
 `test_ui.py` needs Node.js >= 20 and a Chromium browser (`GITGRAPH_TEST_CHROME=<path>` to choose
 one). It is skipped otherwise; check the `-rs` summary so a skip is not mistaken for a pass.
