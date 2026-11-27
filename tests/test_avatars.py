@@ -69,6 +69,7 @@ def service(tmp_path, host, routes, **kw):
     ("https://gitlab.com/group/sub/app.git", ("gitlab", "group/sub/app")),
     ("git@code.gitlab.host:team/app.git", ("gitlab", "team/app")),
     ("ssh://git@gitlab.example.org:2222/g/app.git", ("gitlab", "g/app")),
+    ("git@github.com-work:acme/app.git", ("github", "acme/app")),  # ~/.ssh/config alias
     ("https://bitbucket.org/acme/app.git", None),
     ("/srv/git/app.git", None),
 ])

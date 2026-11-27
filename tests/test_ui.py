@@ -127,7 +127,7 @@ def run_plan(srv, plan, query=""):
     return data["results"]
 
 
-LOADED = "window.__gitgraph && !__gitgraph.state.loading && document.querySelectorAll('.row').length > 0"
+LOADED = "window.__gitgraph && !__gitgraph.state.loading && document.querySelectorAll('.rows .row').length > 0"
 MERGE_ROW = "__gitgraph.data().parents.findIndex(function (p) { return p.length > 1; })"
 
 
@@ -238,11 +238,11 @@ def test_launch_link_long_message_and_label_filters(ui_server, demo_repo):
          "timeout": 5000},
         {"eval": "!document.querySelector('.tt-more').hidden", "name": "continues"},
         audit("long-tooltip"), shot("long-message-tooltip"),
-        {"eval": "document.querySelectorAll('.row .pill.tag').length", "name": "tagPills"},
+        {"eval": "document.querySelectorAll('.ref-label .pill.tag').length", "name": "tagPills"},
         {"eval": "document.getElementById('toggle-tags').click(); 1"},
         {"wait": 300},
         {"until": LOADED, "timeout": 30000},
-        {"eval": "document.querySelectorAll('.row .pill.tag').length", "name": "tagPillsOff"},
+        {"eval": "document.querySelectorAll('.ref-label .pill.tag').length", "name": "tagPillsOff"},
         {"eval": "document.getElementById('search').focus(); 1"},
         {"type": "lts"}, {"wait": 400},
         {"eval": "document.getElementById('search-count').textContent", "name": "ltsSearch"},
@@ -277,11 +277,11 @@ def test_profile_pictures_replace_initials(demo_repo):
     try:
         res = run_plan(srv, {"width": 1280, "height": 800, "steps": [
             {"until": LOADED, "timeout": 60000},
-            {"until": "document.querySelectorAll('.row .avatar.has-img img').length > 0", "timeout": 10000},
+            {"until": "document.querySelectorAll('.rows .row .avatar.has-img img').length > 0", "timeout": 10000},
             {"wait": 300},
-            {"eval": "document.querySelectorAll('.row .avatar.has-img').length", "name": "pictures"},
-            {"eval": "document.querySelectorAll('.row .avatar:not(.has-img)').length", "name": "initials"},
-            {"eval": "Array.prototype.every.call(document.querySelectorAll('.row .avatar.has-img img'),"
+            {"eval": "document.querySelectorAll('.rows .row .avatar.has-img').length", "name": "pictures"},
+            {"eval": "document.querySelectorAll('.rows .row .avatar:not(.has-img)').length", "name": "initials"},
+            {"eval": "Array.prototype.every.call(document.querySelectorAll('.rows .row .avatar.has-img img'),"
                      " function (i) { return i.complete && i.naturalWidth > 0; })", "name": "loaded"},
             audit("avatars"), shot("avatars"),
         ]})

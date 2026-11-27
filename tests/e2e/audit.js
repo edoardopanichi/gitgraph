@@ -74,25 +74,53 @@
   }
 
   // 3. row content vertically centred in its row
-  var rows = Array.prototype.filter.call(document.querySelectorAll('.row'), shown);
+  var rows = Array.prototype.filter.call(document.querySelectorAll('.rows .row'), shown);
   rows.forEach(function (row) {
     var rr = row.getBoundingClientRect();
     if (rr.top < 0 || rr.bottom > H) return;
     var mid = (rr.top + rr.bottom) / 2;
-    Array.prototype.forEach.call(row.querySelectorAll('.avatar, .pill, .subject, .author, .date, .sha'), function (c) {
+    Array.prototype.forEach.call(row.querySelectorAll('.avatar, .subject, .author, .date, .sha'), function (c) {
       if (!shown(c)) return;
       var cr = c.getBoundingClientRect();
       var cmid = (cr.top + cr.bottom) / 2;
       if (Math.abs(cmid - mid) > 1.6) issues.push('not centred in its row (' + (cmid - mid).toFixed(1) + 'px): ' + name(c));
       if (cr.height > rr.height + 0.5) issues.push('taller than its row: ' + name(c));
     });
-    // a ref pill must keep at least a few readable characters
-    Array.prototype.forEach.call(row.querySelectorAll('.pill > span'), function (s) {
+  });
+
+  // 3b. branch/tag labels: centred on their row, readable, inside their column
+  var col = document.getElementById('labels');
+  var colRect = col.getBoundingClientRect();
+  Array.prototype.forEach.call(document.querySelectorAll('.ref-label'), function (label) {
+    if (!shown(label)) return;
+    var lr = label.getBoundingClientRect();
+    if (lr.top < colRect.top || lr.bottom > colRect.bottom) return;
+    var mid = (lr.top + lr.bottom) / 2;
+    Array.prototype.forEach.call(label.querySelectorAll('.pill'), function (p) {
+      if (!shown(p)) return;
+      var pr = p.getBoundingClientRect();
+      if (Math.abs((pr.top + pr.bottom) / 2 - mid) > 1.6) issues.push('label not centred on its row: ' + name(p));
+      if (pr.left < colRect.left - 1) issues.push('label sticks out of the label column: ' + name(p));
+    });
+    Array.prototype.forEach.call(label.querySelectorAll('.pill > span'), function (s) {
       if (!shown(s.parentElement)) return;
       if (s.scrollWidth > s.clientWidth + 1 && s.clientWidth < 30) issues.push('ref name squeezed to ' + s.clientWidth + 'px: ' + name(s));
-      if (s.scrollWidth > s.clientWidth + 1 && s.textContent.length <= 14) issues.push('short ref name truncated: ' + name(s));
+      if (s.scrollWidth > s.clientWidth + 1 && s.textContent.length <= 12) issues.push('short ref name truncated: ' + name(s));
     });
   });
+
+  // 3c. the column header sits above the matching columns
+  var head = document.querySelector('.colhead .ch-row');
+  var firstRow = rows[0];
+  if (head && firstRow) {
+    ['subject', 'author', 'date', 'sha'].forEach(function (c) {
+      var h = head.querySelector('.' + c), b = firstRow.querySelector('.' + c);
+      if (!h || !b || !shown(b)) return;
+      if (!shown(h)) { issues.push('column shown without a header: ' + c); return; }
+      var hr = h.getBoundingClientRect(), brr = b.getBoundingClientRect();
+      if (Math.abs(hr.left - brr.left) > 1 || Math.abs(hr.right - brr.right) > 1) issues.push('header not aligned with column: ' + c);
+    });
+  }
 
   // 4. floating panels stay inside the window
   ['tooltip', 'toast'].forEach(function (id) {

@@ -16,7 +16,7 @@ from gitgraph import __version__, browser, cli
 def test_parser_defaults():
     args = cli.build_parser().parse_args([])
     assert args.path == "." and args.order == "date" and args.scope == "all"
-    assert not args.foreground and not args.no_open
+    assert not args.detach and not args.no_open
 
 
 def test_version(capsys):
@@ -75,7 +75,7 @@ def _env(**extra):
 
 
 def test_detached_launch_returns_and_child_exits(repo, tmp_path):
-    """`gitgraph` returns immediately; the background server stops on its own."""
+    """`gitgraph --detach` returns immediately; the background server stops on its own."""
     log = tmp_path / "browser.log"
     fake_browser = make_program(
         tmp_path, "fake-browser",
@@ -83,7 +83,7 @@ def test_detached_launch_returns_and_child_exits(repo, tmp_path):
     )
     t0 = time.monotonic()
     out = subprocess.run(
-        [sys.executable, "-m", "gitgraph", str(repo.path)],
+        [sys.executable, "-m", "gitgraph", str(repo.path), "--detach"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
         env=_env(GITGRAPH_BROWSER=str(fake_browser), GITGRAPH_STARTUP_TIMEOUT="1.5"),
     )
@@ -223,7 +223,7 @@ def test_tab_mode_link_works(repo, tmp_path):
         "open(%r, 'w').write(result)\n" % str(status_file)
     ))
     proc = subprocess.Popen(
-        [sys.executable, "-m", "gitgraph", str(repo.path), "--tab", "--foreground"],
+        [sys.executable, "-m", "gitgraph", str(repo.path), "--tab"],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         env=_env(BROWSER=str(fetcher), GITGRAPH_STARTUP_TIMEOUT="20"),
     )

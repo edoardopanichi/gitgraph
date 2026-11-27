@@ -7,6 +7,7 @@
   var ROW_H = 28;
   var LANE_W = 16;
   var GUTTER_W = 86;
+  var HEAD_H = 26; // column header (CSS --head-h)
   var GRAPH_PAD = 14;
   var params = new URLSearchParams(location.search); // overrides used by the automated UI checks
   function numParam(name, def) { var v = parseInt(params.get(name) || '', 10); return v > 0 ? v : def; }
@@ -14,8 +15,6 @@
   var EAGER_ROWS = numParam('eager', 200000); // stream eagerly up to here, then only when scrolled near the end
   var PREFETCH_ROWS = numParam('prefetch', 20000);
   // how many ref pills fit next to a subject, by width of the rows column
-  // (a very narrow list shows only the "+N" count; its tooltip lists the names)
-  function pillLimit() { var w = rowsEl.clientWidth; return w >= 1000 ? 3 : w >= 620 ? 2 : w >= 300 ? 1 : 0; }
 
   var PALETTE = {
     light: ['#e5484d', '#12a594', '#d6409f', '#3e63dd', '#f76b15', '#8e4ec6', '#30a46c', '#0090ff', '#c2881b', '#ab4aba'],
@@ -28,6 +27,9 @@
   var stage = $('stage');
   var spacer = $('spacer');
   var canvas = $('canvas');
+  var bodyEl = $('graphbody'); // everything below the column header
+  var labelsEl = $('labels');
+  var colhead = $('colhead');
   var ctx = canvas.getContext('2d');
   var rowsEl = $('rows');
   var splitter = $('splitter');
@@ -59,6 +61,7 @@
     loading: false, paused: false,
     loadStart: 0,
     selected: -1, hoverRow: -1, hoverDot: -1, revealRow: -1,
+    refsW: 0, labelNatural: 0, labelWidths: new Map(),
     userGraphW: null, graphX: 0, paneW: 120,
     query: '', matchPos: -1,
     theme: 'light', palette: PALETTE.light,
@@ -523,15 +526,23 @@
     spacer.style.height = Math.max(0, h - S.vh) + 'px';
   }
   function graphContentW() { return GRAPH_PAD * 2 + ((D.layout ? D.layout.maxCol : 0) + 1) * LANE_W - LANE_W + 2; }
+  // x where the lanes start: date column, then the branch/tag label column
+  function graphLeft() { return GUTTER_W + S.refsW; }
+  function computeRefsW() {
+    if (!S.labelNatural) { S.refsW = 0; return; }
+    var cap = Math.max(110, Math.min(300, Math.round(S.vw * 0.26)));
+    S.refsW = Math.max(90, Math.min(cap, S.labelNatural));
+  }
   function computePane() {
-    var maxPane = Math.max(80, S.vw - GUTTER_W - 260);
+    computeRefsW();
+    var maxPane = Math.max(80, S.vw - graphLeft() - 260);
     var auto = Math.min(graphContentW(), Math.max(120, Math.round(S.vw * 0.3)));
     S.paneW = Math.max(40, Math.min(maxPane, S.userGraphW || auto));
     var maxX = Math.max(0, graphContentW() - S.paneW);
     if (S.graphX > maxX) S.graphX = maxX;
     if (S.graphX < 0) S.graphX = 0;
   }
-  function X(col) { return GUTTER_W + GRAPH_PAD + col * LANE_W - S.graphX; }
+  function X(col) { return graphLeft() + GRAPH_PAD + col * LANE_W - S.graphX; }
   function Y(row) { return row * ROW_H + ROW_H / 2 - S.top; }
 
   // ------------------------------------------------------------ render
@@ -546,9 +557,9 @@
 
   function render() {
     rafPending = false;
-    S.vh = viewport.clientHeight;
+    S.vh = Math.max(0, viewport.clientHeight - HEAD_H); // the rows area, below the header
     S.vw = viewport.clientWidth;
-    stage.style.height = S.vh + 'px';
+    stage.style.height = viewport.clientHeight + 'px';
     syncSpacer();
     readScroll();
     computePane();
@@ -559,13 +570,15 @@
       if (Math.abs(viewport.scrollTop - want) > 1) { viewport.scrollTop = want; lastScrollTop = viewport.scrollTop; }
     }
     drawCanvas();
+    drawLabels();
     drawRows();
+    drawHeader();
     resumeIfNeeded();
   }
 
   function drawCanvas() {
     var dpr = window.devicePixelRatio || 1;
-    var w = GUTTER_W + S.paneW;
+    var w = graphLeft() + S.paneW;
     var h = S.vh;
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr);
@@ -589,14 +602,15 @@
     var matchBg = cs.getPropertyValue('--bg-match').trim();
     for (var r = first; r <= last; r++) {
       var fill = r === S.selected ? selBg : (D.matchFlag[r] ? matchBg : (r === S.hoverRow ? hovBg : null));
-      if (fill) { ctx.fillStyle = fill; ctx.fillRect(GUTTER_W, r * ROW_H - S.top, S.paneW, ROW_H); }
+      if (fill) { ctx.fillStyle = fill; ctx.fillRect(GUTTER_W, r * ROW_H - S.top, S.refsW + S.paneW, ROW_H); }
     }
 
     ctx.save();
     ctx.beginPath();
-    ctx.rect(GUTTER_W, 0, S.paneW, h);
+    ctx.rect(graphLeft(), 0, S.paneW, h);
     ctx.clip();
     drawEdges(first, last, h);
+    drawConnectors(first, last);
     drawDots(first, last, bg);
     ctx.restore();
     drawOverflowFades(bg, h);
@@ -703,14 +717,41 @@
   function drawOverflowFades(bg, h) {
     var maxX = graphContentW() - S.paneW;
     var w = 18;
-    if (S.graphX > 0) fade(GUTTER_W, GUTTER_W + w);
-    if (S.graphX < maxX - 1) fade(GUTTER_W + S.paneW, GUTTER_W + S.paneW - w);
+    if (S.graphX > 0) fade(graphLeft(), graphLeft() + w);
+    if (S.graphX < maxX - 1) fade(graphLeft() + S.paneW, graphLeft() + S.paneW - w);
     function fade(from, to) {
       var g = ctx.createLinearGradient(from, 0, to, 0);
       g.addColorStop(0, bg);
       g.addColorStop(1, transparentOf(bg));
       ctx.fillStyle = g;
       ctx.fillRect(Math.min(from, to), 0, w, h);
+    }
+  }
+
+  // a thin line with an arrow from each label to its commit dot
+  function drawConnectors(first, last) {
+    if (!S.refsW) return;
+    var x0 = graphLeft();
+    ctx.lineWidth = 1.5;
+    for (var r = first; r <= last; r++) {
+      if (!S.labelWidths.has(D.shas[r])) continue;
+      var x1 = X(D.layout.col[r]) - 8, y = Y(r);
+      if (x1 <= x0 + 2) continue;
+      var color = S.palette[D.layout.color[r] % S.palette.length];
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.globalAlpha = 0.75;
+      ctx.beginPath();
+      ctx.moveTo(x0, y);
+      ctx.lineTo(x1 - 4, y);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x1, y);
+      ctx.lineTo(x1 - 5, y - 3.5);
+      ctx.lineTo(x1 - 5, y + 3.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.globalAlpha = 1;
     }
   }
 
@@ -756,37 +797,149 @@
     });
   }
 
-  function refPills(sha, color, limit) {
+  var ICON = {
+    branch: '<svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8.5v7M18 10.5c0 4-6 3-11 6"/></svg>',
+    cloud: '<svg viewBox="0 0 24 24"><path d="M7 18a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 18 9.5a4 4 0 0 1-.5 8.5z"/></svg>',
+    tag: '<svg viewBox="0 0 24 24"><path d="M3 12V4h8l10 10-8 8z"/><circle cx="7.5" cy="8.5" r="1.2"/></svg>',
+  };
+
+  // What to show for a commit's refs: a local branch and its remote copies on
+  // the same commit (main + origin/main) are one label, marked as synced.
+  function labelItems(sha) {
     var refs = labelRefs(sha);
-    if (!refs || !refs.length) return '';
-    var head = S.meta.head;
-    var html = '';
-    var shown = limit == null ? refs : refs.slice(0, limit); // no limit: details and tooltip
-    if (head.sha === sha && !head.ref) html += '<span class="pill detached" title="Detached HEAD">HEAD</span>';
-    for (var i = 0; i < shown.length; i++) {
-      var ref = shown[i];
-      // short names never shrink; long ones give way first
-      var cls = 'pill ' + ref.kind + (ref.name.length <= 14 ? ' short' : '');
-      var style = '';
-      var icon;
-      if (ref.kind === 'head') {
-        style = ' style="--c:' + color + '"';
-        if (head.ref === ref.full) cls += ' current';
-        icon = '<svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8.5v7M18 10.5c0 4-6 3-11 6"/></svg>';
-      } else if (ref.kind === 'remote') {
-        icon = '<svg viewBox="0 0 24 24"><path d="M7 18a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 18 9.5a4 4 0 0 1-.5 8.5z"/></svg>';
-      } else {
-        icon = '<svg viewBox="0 0 24 24"><path d="M3 12V4h8l10 10-8 8z"/><circle cx="7.5" cy="8.5" r="1.2"/></svg>';
+    var head = S.meta && S.meta.head;
+    var items = [];
+    if (head && head.sha === sha && !head.ref) items.push({ type: 'detached', name: 'HEAD', title: 'Detached HEAD' });
+    if (!refs || !refs.length) return items;
+    var used = {};
+    refs.forEach(function (ref) {
+      if (ref.kind !== 'head') return;
+      var synced = refs.filter(function (r) {
+        return r.kind === 'remote' && r.name.slice(r.name.indexOf('/') + 1) === ref.name;
+      });
+      synced.forEach(function (r) { used[r.full] = true; });
+      var current = head && head.ref === ref.full;
+      items.push({
+        type: 'head', name: ref.name, current: current, synced: synced.length > 0,
+        title: 'Branch ' + ref.name + (current ? ' (checked out)' : '') +
+          (synced.length ? '\nSame commit on ' + synced.map(function (r) { return r.name; }).join(', ') : '\nNot on any remote at this commit'),
+      });
+    });
+    refs.forEach(function (ref) {
+      if (ref.kind === 'remote' && !used[ref.full]) items.push({ type: 'remote', name: ref.name, title: 'Remote branch ' + ref.name });
+    });
+    refs.forEach(function (ref) {
+      if (ref.kind === 'tag') items.push({ type: 'tag', name: ref.name, title: 'Tag ' + ref.name });
+    });
+    return items;
+  }
+
+  function pillHtml(item, color) {
+    var cls = 'pill ' + item.type + (item.current ? ' current' : '');
+    var style = item.type === 'head' || item.type === 'remote' ? ' style="--c:' + color + '"' : '';
+    var icon = item.type === 'head' ? ICON.branch : item.type === 'remote' ? ICON.cloud : item.type === 'tag' ? ICON.tag : '';
+    var sync = item.synced ? '<svg class="sync" viewBox="0 0 24 24" aria-label="in sync with the remote">' +
+      '<path d="M7 18a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 18 9.5a4 4 0 0 1-.5 8.5z"/></svg>' : '';
+    return '<span class="' + cls + '"' + style + ' title="' + esc(item.title) + '">' + icon +
+      '<span>' + esc(item.name) + '</span>' + sync + '</span>';
+  }
+
+  function morePill(rest) {
+    return '<span class="pill more" title="' + esc(rest.map(function (i) { return i.name; }).join('\n')) + '">+' + rest.length + '</span>';
+  }
+
+  // all labels of a commit (tooltip, details panel)
+  function refPills(sha, color) {
+    return labelItems(sha).map(function (i) { return pillHtml(i, color); }).join('');
+  }
+
+  // width estimates for the label column (same font as .pill)
+  var measureCtx = document.createElement('canvas').getContext('2d');
+  var PILL_MAX = 150, PILL_GAP = 4, MORE_W = 30, LABEL_PAD = 10;
+  function itemWidth(item) {
+    measureCtx.font = '600 11px ' + getComputedStyle(document.body).fontFamily;
+    var text = Math.ceil(measureCtx.measureText(item.name).width);
+    var w = 14 + 2 + (item.type === 'detached' ? 0 : 15) + (item.synced ? 15 : 0) + (item.current ? 7 : 0);
+    return Math.min(PILL_MAX, w + text);
+  }
+  function measureLabels() {
+    var widths = new Map(), widest = 0;
+    S.refsBySha.forEach(function (_, sha) {
+      var items = labelItems(sha);
+      if (!items.length) return;
+      var ws = items.map(itemWidth);
+      widths.set(sha, ws);
+      var total = ws.reduce(function (a, b) { return a + b; }, 0) + PILL_GAP * (ws.length - 1) + LABEL_PAD + 6;
+      if (total > widest) widest = total;
+    });
+    var head = S.meta && S.meta.head;
+    if (head && head.sha && !head.ref && !widths.has(head.sha)) { widths.set(head.sha, [50]); widest = Math.max(widest, 66); }
+    S.labelWidths = widths;
+    S.labelNatural = widest;
+  }
+  // as many labels as fit in the column, the rest behind "+N"
+  function fittedLabels(sha, color) {
+    var items = labelItems(sha);
+    var ws = S.labelWidths.get(sha) || items.map(itemWidth);
+    var avail = S.refsW - LABEL_PAD - 6;
+    var used = 0, n = 0;
+    for (; n < items.length; n++) {
+      var need = ws[n] + (n ? PILL_GAP : 0);
+      var reserve = n < items.length - 1 ? MORE_W + PILL_GAP : 0;
+      if (n > 0 && used + need + reserve > avail) break;
+      used += need;
+    }
+    var html = items.slice(0, n).map(function (i) { return pillHtml(i, color); }).join('');
+    return n < items.length ? html + morePill(items.slice(n)) : html;
+  }
+
+  var labelPool = [];
+  var labelKey = [];
+  function drawLabels() {
+    labelsEl.style.left = GUTTER_W + 'px';
+    labelsEl.style.width = S.refsW + 'px';
+    labelsEl.hidden = !S.refsW;
+    var k = 0;
+    if (S.refsW && D.n) {
+      var last = lastVisibleRow();
+      var styleKey = S.theme + '|' + S.refsW + '|' + S.opts.remotes + S.opts.tags;
+      for (var r = S.first; r <= last; r++) {
+        var sha = D.shas[r];
+        if (!S.labelWidths.has(sha)) continue;
+        var el = labelPool[k];
+        if (!el) {
+          el = document.createElement('div');
+          el.className = 'ref-label';
+          labelsEl.appendChild(el);
+          labelPool.push(el);
+        }
+        var key = sha + '|' + styleKey + '|' + D.layout.color[r];
+        if (labelKey[k] !== key) {
+          labelKey[k] = key;
+          el.innerHTML = fittedLabels(sha, S.palette[D.layout.color[r] % S.palette.length]);
+        }
+        el.style.transform = 'translateY(' + (r * ROW_H - S.top) + 'px)';
+        if (el.style.display === 'none') el.style.display = '';
+        k++;
       }
-      var title = (ref.kind === 'head' ? 'Branch ' : ref.kind === 'remote' ? 'Remote branch ' : 'Tag ') + ref.name +
-        (head.ref === ref.full ? ' (HEAD)' : '');
-      html += '<span class="' + cls + '"' + style + ' title="' + esc(title) + '">' + icon + '<span>' + esc(ref.name) + '</span></span>';
     }
-    if (limit != null && refs.length > limit) {
-      html += '<span class="pill more" title="' + esc(refs.slice(limit).map(function (r) { return r.name; }).join('\n')) +
-        '">+' + (refs.length - limit) + '</span>';
+    for (; k < labelPool.length; k++) {
+      if (labelPool[k].style.display === 'none') continue;
+      labelPool[k].style.display = 'none';
+      labelPool[k].innerHTML = '';
+      labelKey[k] = null;
     }
-    return html;
+  }
+
+  function drawHeader() {
+    var refs = colhead.querySelector('.ch-refs'), graph = colhead.querySelector('.ch-graph');
+    var rows = colhead.querySelector('.ch-rows');
+    refs.style.left = GUTTER_W + 'px';
+    refs.style.width = Math.max(0, S.refsW - 10) + 'px';
+    refs.hidden = !S.refsW;
+    graph.style.left = graphLeft() + 'px';
+    graph.style.width = S.paneW + 'px';
+    rows.style.left = (graphLeft() + S.paneW) + 'px';
   }
 
   function rowHtml(r) {
@@ -794,7 +947,6 @@
     var color = S.palette[D.layout.color[r] % S.palette.length];
     var q = S.query;
     return avatarHtml(D.author[r], D.email[r], '', D.shas[r]) +
-      '<span class="refs">' + refPills(sha, color, S.pillLimit) + '</span>' +
       '<span class="subject">' + highlight(D.subj[r], q) + '</span>' +
       '<span class="author">' + highlight(D.author[r], q) + '</span>' +
       '<span class="date" title="' + esc(absTime(D.at[r])) + '">' + esc(relTime(D.at[r])) + '</span>' +
@@ -802,7 +954,7 @@
   }
 
   function drawRows() {
-    var left = GUTTER_W + S.paneW;
+    var left = graphLeft() + S.paneW;
     rowsEl.style.left = left + 'px';
     splitter.style.left = left + 'px';
     var count = D.n ? Math.min(visibleRows() + 1, D.n - S.first) : 0;
@@ -812,8 +964,7 @@
       rowsEl.appendChild(el);
       rowPool.push(el);
     }
-    S.pillLimit = pillLimit();
-    var styleKey = S.query + '|' + S.theme + '|' + S.pillLimit;
+    var styleKey = S.query + '|' + S.theme;
     for (var k = 0; k < rowPool.length; k++) {
       var el2 = rowPool[k];
       if (k >= count) { if (el2.style.display !== 'none') el2.style.display = 'none'; continue; }
@@ -1080,15 +1231,15 @@
 
   // ---------------------------------------------------------------- input
   function rowAt(clientY) {
-    var rect = stage.getBoundingClientRect();
+    var rect = bodyEl.getBoundingClientRect();
     var r = Math.floor((clientY - rect.top + S.top) / ROW_H);
     return r >= 0 && r < D.n ? r : -1;
   }
 
   function dotAt(clientX, clientY) {
-    var rect = stage.getBoundingClientRect();
+    var rect = bodyEl.getBoundingClientRect();
     var x = clientX - rect.left, y = clientY - rect.top;
-    if (x < GUTTER_W || x > GUTTER_W + S.paneW) return -1;
+    if (x < graphLeft() || x > graphLeft() + S.paneW) return -1;
     var r = rowAt(clientY);
     if (r < 0) return -1;
     var dx = x - X(D.layout.col[r]), dy = y - Y(r);
@@ -1107,7 +1258,7 @@
     canvas.style.cursor = dot >= 0 ? 'pointer' : '';
     if (dot >= 0) {
       clearTimeout(tipTimer);
-      var rect = stage.getBoundingClientRect();
+      var rect = bodyEl.getBoundingClientRect();
       showTooltip(dot, rect.left + X(D.layout.col[dot]), rect.top + Y(dot));
       return;
     }
@@ -1172,8 +1323,8 @@
   });
   splitter.addEventListener('pointermove', function (e) {
     if (!dragging) return;
-    var rect = stage.getBoundingClientRect();
-    S.userGraphW = Math.max(40, Math.round(e.clientX - rect.left - GUTTER_W));
+    var rect = bodyEl.getBoundingClientRect();
+    S.userGraphW = Math.max(40, Math.round(e.clientX - rect.left - graphLeft()));
     schedule();
   });
   function endDrag() {
@@ -1337,6 +1488,7 @@
 
   // ------------------------------------------------------------ controls
   function syncControls() {
+    measureLabels(); // labels depend on the refs and the Remotes/Tags toggles
     document.querySelectorAll('.segmented button').forEach(function (b) {
       b.setAttribute('aria-pressed', String(b.dataset.order === S.opts.order));
     });
@@ -1490,7 +1642,7 @@
     state: S, select: select, selectSha: selectSha, showTooltip: showTooltip, X: X, Y: Y, render: render,
     data: function () { return D; },
     dot: function (r) { // client coordinates of a commit dot
-      var rect = stage.getBoundingClientRect();
+      var rect = bodyEl.getBoundingClientRect();
       return [rect.left + X(D.layout.col[r]), rect.top + Y(r)];
     },
   };

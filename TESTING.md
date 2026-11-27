@@ -1,0 +1,155 @@
+# Testing gitgraph
+
+Notes for whoever tests gitgraph next, especially on **Windows** and **Linux**. Everything so
+far was developed and hands-on tested on macOS (Chrome, Python 3.8 and 3.15, git 2.24). CI runs
+the automated suite on all three systems, but CI cannot see windows, consoles or real browsers.
+The sections below list what worked well for finding bugs, and what is most likely to break on
+the other systems.
+
+## 1. Automated suite
+
+```sh
+python -m venv .venv
+.venv/bin/pip install -e ".[dev]"           # Windows: .venv\Scripts\pip install -e ".[dev]"
+.venv/bin/python -m pytest -v -rs           # everything (~90 s)
+node --test tests/js/*.test.js              # layout invariants only
+GITGRAPH_SHOTS=/tmp/shots .venv/bin/python -m pytest tests/test_ui.py   # keep UI screenshots
+```
+
+| File | Covers |
+| --- | --- |
+| `tests/test_gitdata.py` | git access: refs (tags of tags, U+2028 names), shallow clones, partial-clone fallback, paths |
+| `tests/test_server.py` | API, token/Host checks, launch link, SSE, lifetime (bye beacon), both pipe readers |
+| `tests/test_cli.py` | parser, `--detach` launch, `--tab` launch link, browser fallback |
+| `tests/test_avatars.py` | remote parsing, GitHub/GitLab lookups through a fake web, cache limits |
+| `tests/js/layout.test.js` | lane layout invariants on hundreds of random histories, query correctness, speed |
+| `tests/test_ui.py` | real headless Chrome: every feature at 5 window sizes and both themes + layout audit |
+
+`test_ui.py` needs Node.js >= 20 and a Chromium browser (`GITGRAPH_TEST_CHROME=<path>` to choose
+one). It is skipped otherwise; check the `-rs` summary so a skip is not mistaken for a pass.
+
+## 2. Techniques that found real bugs (reuse them)
+
+1. **Headless Chrome over the DevTools protocol** (`tests/e2e/cdp.mjs`): load the page, hover
+   (`moveEval`), click (`clickEval`), type, press keys, screenshot, collect console errors. The
+   page exposes `window.__gitgraph` (`state`, `data()`, `dot(row)`, `select(row)`) so coordinates
+   don't have to be guessed. Found: hidden ref labels, stale labels in hidden DOM, 404 console
+   noise, header misalignment.
+2. **Layout audit** (`tests/e2e/audit.js`, evaluated after each UI step): text cut off without an
+   ellipsis, controls overlapping, rows/labels not centred, header not above its column, popups
+   outside the window. Found ~10 layout bugs at 820/700/540 px widths and with the details panel
+   open. **Always also look at the screenshots yourself**: the audit misses things a human sees
+   immediately (an icon-only pill, an unusable 90 px list).
+3. **Run against every repository on the machine** and compare the commit count with
+   `git rev-list --branches --remotes --tags HEAD --count`; check for console errors.
+4. **A big real history**: `git clone --filter=blob:none --no-checkout https://github.com/git/git`
+   (86k commits, 282 lanes; delete it afterwards). Measure time to first rows and full load,
+   then test deep scrolling, search, details. The debug URL parameters
+   `?eager=5000&prefetch=3000` and `?maxscroll=100000` force the lazy-loading and scaled-scroll
+   code paths without needing a million commits.
+5. **Synthetic worst cases** for the layout (`randomHistory` in `tests/js/layout.test.js`,
+   50k branch tips on one commit): found an O(commits x lanes) slowdown and unbounded memory.
+6. **Real launch with a real browser**, then quit it (`kill -TERM` on the Chrome process using
+   the `gitgraph/browser-profile` folder): checks the window opens, holds one connection, and
+   the server exits ~4 s later. Found: Python 3.8 `getfqdn` 35 s startup hang, tab-mode link
+   already spent, `$BROWSER` blocking before the server ran.
+7. **Re-inject a fixed bug and confirm the test fails.** One regression test passed with the bug
+   present until the fake browser behaved like a real one (returning at once).
+8. **Independent reviews** (different models, given the code, not the author's conclusions):
+   found launch-link, refresh, partial-clone and accessibility bugs.
+
+### Rules learned the hard way
+
+- Never let tests open the user's real browser: set `GITGRAPH_BROWSER` (app window) **and**
+  `BROWSER` (tab mode, Python's `webbrowser`) to a fake program (`tests/conftest.py:make_program`).
+- Don't `git stash` in this repo while testing (it emptied the index once; `git reset` fixed it).
+- No fixed sleeps for readiness: poll for a condition (`"until"` steps in `cdp.mjs`).
+
+## 3. Manual checklist (do these by hand on each OS)
+
+- [ ] `pipx install .` (or `pip install .`) in a fresh environment; `gitgraph --version`,
+      `git graph --version` (git must find `git-graph` on PATH).
+- [ ] `gitgraph` in a repo from a terminal: an app window opens, the terminal stays attached,
+      **Ctrl+C in that terminal** ends it, **closing the window** ends it (prompt comes back).
+- [ ] `gitgraph --detach`: the prompt returns at once, **no console window appears**, closing the
+      window ends the background process (check the process list).
+- [ ] `gitgraph --tab`: opens in the default browser; works; closing the tab ends it after ~4 s.
+- [ ] No other browser installed (rename Chrome/Edge temporarily or `GITGRAPH_BROWSER=none-x`):
+      falls back to a tab.
+- [ ] Hover a dot (tooltip with the full message), click (details with files), search, `?` help,
+      theme toggle, Date/Topo, Remotes/Tags, the ref dropdown, resize the window to ~540 px.
+- [ ] Commit / switch branch in another terminal while the window is open: it refreshes by itself.
+- [ ] Author pictures on a GitHub repo and, if available, a GitLab one (see section 5).
+- [ ] The secret token is not in any process command line (section 4 has the commands).
+
+## 4. Windows: what to look at first
+
+Reported by the user on Windows (fixed on macOS, **not yet verified on Windows**):
+
+1. **A black console window opened with the app and stayed open.** The default is now to stay in
+   the launching terminal (no new process); `--detach` uses `CREATE_NO_WINDOW` instead of
+   `DETACHED_PROCESS` (`cli.py:_spawn_detached`). Verify: no extra window in either mode, and no
+   console flashes every 1.5 s (the ref watcher runs git; `gitdata._POPEN_FLAGS` adds
+   `CREATE_NO_WINDOW` to every git call). If a window still appears, check which process owns
+   it (Task Manager > Details, or Process Explorer) - it could be `gitgraph.exe`'s launcher,
+   `python.exe`, `git.exe` or `gh.exe` (avatar token lookup in `avatars._github_token`).
+2. **Ctrl+C should stop it from the launching terminal.** `serve_forever` polls every 0.25 s so
+   Python can handle the signal; verify in cmd.exe, PowerShell and Windows Terminal.
+3. **Author pictures "don't work properly".** Run with `set GITGRAPH_DEBUG=1` (PowerShell:
+   `$env:GITGRAPH_DEBUG=1`) and `gitgraph`: every failed lookup is printed with its reason.
+   Likely causes, most likely first: the author email is not linked to a GitHub account (expected:
+   initials); the remote URL is not recognised (`python -c "from gitgraph.avatars import
+   detect_host; print(detect_host('.'))"`); a private repo without `GITHUB_TOKEN`/`gh` login;
+   rate limit (60/h without a token); TLS/proxy errors (`CERTIFICATE_VERIFY_FAILED` on corporate
+   networks); the cache folder `%LOCALAPPDATA%\gitgraph\avatars` not writable. Also check that
+   `blob:` images render (CSP in `server.py`).
+
+Other Windows risks:
+
+- Paths: `git rev-parse` prints `C:/x/y`; `find_repo` normalizes. Test repos on another drive,
+  UNC paths (`\\server\share\repo`), paths with spaces and non-ASCII names, a repo opened through
+  a junction.
+- Console encodings: run in a cp1252/cp437 console on a repo path with non-ASCII characters
+  (`cli._safe_console` should prevent crashes).
+- Browser discovery: Edge is always present (`browser._WIN_PATHS`); check Chrome-only and
+  Brave-only machines, per-user installs under `%LOCALAPPDATA%`, and Chrome's
+  `--user-data-dir` profile in `%LOCALAPPDATA%\gitgraph\browser-profile`.
+- `.cmd`/`.bat` as `GITGRAPH_BROWSER` (used by the tests) - argument quoting.
+- Launch file: `%LOCALAPPDATA%\gitgraph\launch\open-*.html` must be deleted after use; Windows may
+  refuse to delete a file the browser still has open (`server.forget_launch_file`).
+- Process command lines must not contain the token:
+  `Get-CimInstance Win32_Process | ? CommandLine -match 'gitgraph|chrome' | select CommandLine`.
+- Port reuse: `allow_reuse_address` is off on Windows; two `gitgraph -p 8000` must not both work.
+- Pipe reading: Windows uses the threaded `_PipeReader`; switch filters quickly on a big repo and
+  check that no `git.exe log` processes are left behind.
+- Line endings (`core.autocrlf=true`) and long paths (`core.longpaths`) in the details panel.
+- High-DPI (125 %/150 % scaling): canvas sharpness, dot/row alignment, 1 px header alignment.
+- The 17 px classic scrollbar: header columns must still line up with the rows.
+
+## 5. Linux: what to look at first
+
+- Snap browsers (Ubuntu's Chromium and Firefox) cannot read `~/.cache`: the private launch file is
+  skipped for them (`browser._is_snap`); verify a snap Chromium app window and a snap Firefox tab.
+- `xdg-open` vs `$BROWSER` (a `$BROWSER` command makes Python wait until the browser exits; the
+  page is served from a thread meanwhile - verify with `BROWSER=firefox` and Firefox closed).
+- Wayland vs X11 app windows; headless servers without a display (`gitgraph` should fall back to
+  printing the URL; `--no-open` over SSH with port forwarding).
+- Chromium found as `chromium`, `chromium-browser`, `google-chrome-stable`, Flatpak installs
+  (`flatpak run com.google.Chrome` is not on PATH: currently not detected).
+- `XDG_CACHE_HOME` respected for the cache; read-only home (`HOME` on NFS) must not crash.
+- Detached mode survives closing the terminal (`start_new_session`), and Ctrl+C in foreground.
+- Fonts: the UI uses system fonts; check Ubuntu, Fedora and a minimal distro for missing glyphs
+  (the emoji test subject) and the `⌘`/`Ctrl` shortcut labels.
+- Python versions shipped by distros (3.8 on old LTS) and git versions (2.25 on Ubuntu 20.04).
+
+## 6. Performance references (macOS, M-series)
+
+| Case | Result |
+| --- | --- |
+| git/git, 86k commits, 282 lanes | first rows immediately, full load ~2.4 s (git log ~1.1 s) |
+| Layout of 200k synthetic commits with 21k open branches | ~0.43 s |
+| 50k branch tips on one commit | 0.7 MiB of checkpoints, 0.1 s |
+| `gitgraph` command until the window is requested | ~0.3 s |
+
+Compare against these on the other systems; a large gap points at the platform (process
+spawning on Windows is much slower, for instance).

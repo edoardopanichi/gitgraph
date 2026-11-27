@@ -29,8 +29,9 @@ def build_parser(prog: str = "gitgraph") -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog=prog,
         description="gitgraph %s - interactive, GitLab-style commit graph of a git repository." % __version__,
-        epilog="The window closes the server: when the last gitgraph window is closed the "
-               "background process exits on its own.",
+        epilog="gitgraph stays in this terminal while its window is open: closing the window or "
+               "pressing Ctrl+C ends it. With --detach it runs in the background instead and exits "
+               "when the last window closes.",
     )
     p.add_argument("path", nargs="?", default=".", help="repository (or any folder inside it); default: .")
     p.add_argument("-v", "--version", action="version", version="gitgraph %s" % __version__)
@@ -43,8 +44,9 @@ def build_parser(prog: str = "gitgraph") -> argparse.ArgumentParser:
     p.add_argument("-n", "--max-count", type=int, default=0, metavar="N", help="show at most N commits")
     p.add_argument("--tab", action="store_true", help="open a normal browser tab instead of an app window")
     p.add_argument("--no-open", action="store_true", help="do not open anything, just print the URL and serve")
-    p.add_argument("-f", "--foreground", action="store_true",
-                   help="stay attached to the terminal (Ctrl+C stops the server)")
+    p.add_argument("-d", "--detach", action="store_true",
+                   help="run in the background and give the terminal back right away")
+    p.add_argument("-f", "--foreground", action="store_true", help=argparse.SUPPRESS)  # the default now
     p.add_argument("-p", "--port", type=_port, default=0, help="port to listen on (default: random)")
     p.add_argument("--no-avatars", action="store_true",
                    help="don't show GitHub/GitLab profile pictures (initials only, no network)")
@@ -67,7 +69,11 @@ def _spawn_detached(args: argparse.Namespace, repo: str) -> int:
     """Start the server in a background process and return once it is up."""
     kwargs = {}
     if os.name == "nt":
-        kwargs["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | NEW_PROCESS_GROUP
+        # CREATE_NO_WINDOW: the background python gets a console nobody sees, and the
+        # git processes it starts share it (DETACHED_PROCESS would let each console
+        # program pop up a window of its own). NEW_PROCESS_GROUP: Ctrl+C in the
+        # launching terminal does not reach it.
+        kwargs["creationflags"] = 0x08000000 | 0x00000200
     else:
         kwargs["start_new_session"] = True
     proc = subprocess.Popen(
@@ -224,9 +230,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
     if args.verbose:
         print("gitgraph: repo resolved in %.0f ms" % ((time.monotonic() - t0) * 1000))
-    if args.foreground or args.no_open:
-        return serve(args, repo)
-    return _spawn_detached(args, repo)
+    if args.detach and not args.no_open:
+        return _spawn_detached(args, repo)
+    return serve(args, repo)
 
 
 if __name__ == "__main__":  # pragma: no cover

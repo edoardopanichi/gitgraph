@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -44,6 +45,12 @@ _NOREPLY = re.compile(r"^(?:(\d+)\+)?([A-Za-z0-9-]+)@users\.noreply\.github\.com
 _GRAVATAR = re.compile(r"(^|\.)gravatar\.com$", re.I)
 
 
+def _debug(msg: str) -> None:
+    """GITGRAPH_DEBUG=1 explains why an author shows initials instead of a picture."""
+    if os.environ.get("GITGRAPH_DEBUG"):
+        sys.stderr.write("gitgraph avatars: %s\n" % msg)
+
+
 class _NoAnswer(Exception):
     """The host could not be asked (rate limit, nothing to ask about): don't cache a miss."""
 
@@ -57,7 +64,8 @@ def parse_remote(url: str) -> Optional[Dict[str, str]]:
     if not m:
         return None
     host, path = m.group(1).lower(), m.group(2).strip("/")
-    if host in ("github.com", "www.github.com", "ssh.github.com"):
+    # github.com, plus ~/.ssh/config aliases such as github.com-work (several accounts)
+    if host in ("www.github.com", "ssh.github.com") or host == "github.com" or host.startswith("github.com-"):
         parts = path.split("/")
         if len(parts) != 2:
             return None
@@ -299,16 +307,21 @@ class AvatarService:
             try:
                 result = self._lookup(email, sha)
             except urllib.error.HTTPError as exc:
+                _debug("%s: HTTP %s from %s" % (email, exc.code, exc.geturl() if hasattr(exc, "geturl") else "?"))
                 if exc.code == 404 and self.host["kind"] == "gitlab":
                     result = None  # GitLab: no such user, a real answer
                 else:  # rate limits, unpushed commits, private instance...: not an answer
                     self._session_miss[key] = time.time() + 600
                     return None
             except _NoAnswer:
+                _debug("%s: not asked (no commit to look up, or rate limited)" % email)
                 return None
-            except (urllib.error.URLError, OSError, ValueError):
+            except (urllib.error.URLError, OSError, ValueError) as exc:
+                _debug("%s: %s: %s" % (email, type(exc).__name__, exc))
                 self._session_miss[key] = time.time() + 600  # offline or similar
                 return None
+            if not result:
+                _debug("%s: the host has no picture for this author" % email)
             self._store(key, result[0] if result else None, result[1] if result else "")
             return result
         finally:

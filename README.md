@@ -23,7 +23,12 @@ them). The only network access is for author pictures, see below.
 ## Features
 
 - **GitLab network-graph look, modernized**: one row per commit, colored lanes that keep
-  their color, smooth merge curves, a month/day column, avatars, branch / remote / tag pills.
+  their color, smooth merge curves, a month/day column, a header naming every column, avatars.
+- **Branch and tag labels next to the graph**, like GitLab: right-aligned in their own column
+  with an arrow to their commit, in the branch's color (local and remote alike), so they stay
+  visible however long the commit message is. A local branch and its remote copy on the same
+  commit (`main` + `origin/main`) are one label with a cloud mark; when they differ, each sits
+  on its own commit.
 - **Hover a dot** for author, date, full SHA, refs and the complete commit message.
 - **Click a commit** for a details panel: full message, author and committer, parents and
   children (clickable), changed files with `+/-` counts.
@@ -95,17 +100,17 @@ PATH                     repository or any folder inside it (default: .)
 --tab                    open a normal browser tab instead of an app window
 --no-avatars             initials only: never contact GitHub/GitLab for pictures
 --no-open                only print the URL and serve until Ctrl+C
--f, --foreground         stay attached to the terminal
+-d, --detach             run in the background and give the terminal back
 -p, --port PORT          port to listen on (default: random)
---verbose                log HTTP requests (with --foreground)
+--verbose                log HTTP requests (not with --detach)
 -v, --version            print the version
 ```
 
-By default `gitgraph` returns to the prompt right away; a small background process serves the
-page and exits by itself a few seconds after you close the window. In `--tab` mode a tab whose
-connection drops without closing (for example one the browser put to sleep) keeps the server
-around for 30 minutes so the tab still works when you come back. With `--foreground` it stays
-in the terminal (Ctrl+C stops it).
+`gitgraph` stays in the terminal you start it from while its window is open: closing the window
+or pressing Ctrl+C there ends it. With `--detach` it runs in the background instead (on Windows
+without any console window) and exits a few seconds after the last window closes. In `--tab`
+mode a tab whose connection drops without closing (for example one the browser put to sleep)
+keeps the server around for 30 minutes so the tab still works when you come back.
 
 Environment variables:
 
@@ -114,6 +119,7 @@ Environment variables:
 | `GITGRAPH_BROWSER` | Browser executable (name or path) to use for the app window. |
 | `GITGRAPH_STARTUP_TIMEOUT` | Seconds the background server waits for a window to connect (default 60). |
 | `GITGRAPH_NO_AVATARS` | Any value: same as `--no-avatars`. |
+| `GITGRAPH_DEBUG` | Any value: print why author pictures could not be found. |
 
 ### Author pictures
 
@@ -156,6 +162,8 @@ node --test tests/js/*.test.js   # JavaScript layout tests only
   and runs a layout audit (`tests/e2e/audit.js`) after each step: text cut off without an
   ellipsis, controls overlapping, rows not centred, popups outside the window. Set
   `GITGRAPH_SHOTS=<dir>` to keep the screenshots; CI uploads them as artifacts.
+
+See [TESTING.md](TESTING.md) for how gitgraph is tested and what to check on each OS.
 
 ## Architecture
 

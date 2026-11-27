@@ -46,9 +46,24 @@
   <div id="viewport" class="viewport" tabindex="0" aria-label="Commit graph. Use arrow keys to move.">
     <div id="spacer" class="spacer"></div>
     <div id="stage" class="stage">
-      <canvas id="canvas"></canvas>
-      <div id="splitter" class="splitter" title="Drag to resize the graph"></div>
-      <div id="rows" class="rows"></div>
+      <div id="colhead" class="colhead" aria-hidden="true">
+        <span class="ch-date" title="Commit date (month and day)">Date</span>
+        <span class="ch-refs" title="Branches and tags, pointing at their commit">Branches &amp; tags</span>
+        <span class="ch-graph" title="Each lane is a line of development; dots are commits">Graph</span>
+        <div class="ch-rows"><div class="row ch-row">
+          <span class="avatar ch-avatar"></span>
+          <span class="subject">Commit message</span>
+          <span class="author">Author</span>
+          <span class="date" title="When the change was written">Authored</span>
+          <span class="sha">SHA</span>
+        </div></div>
+      </div>
+      <div id="graphbody" class="graph-body">
+        <canvas id="canvas"></canvas>
+        <div id="labels" class="labels"></div>
+        <div id="splitter" class="splitter" title="Drag to resize the graph"></div>
+        <div id="rows" class="rows"></div>
+      </div>
     </div>
   </div>
   <aside id="details" class="details" hidden>

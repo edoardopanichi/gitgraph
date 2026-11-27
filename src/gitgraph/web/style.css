@@ -23,6 +23,7 @@
   --add: #16a34a;
   --del: #dc2626;
   --row-h: 28px;
+  --head-h: 26px;
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, Roboto, "Helvetica Neue", Arial, sans-serif;
   color-scheme: light;
@@ -126,6 +127,30 @@ main { position: relative; flex: 1 1 auto; display: flex; min-height: 0; }
 .viewport { position: relative; flex: 1 1 auto; overflow-y: auto; overflow-x: hidden; outline: none; min-width: 0; }
 .spacer { width: 1px; }
 .stage { position: absolute; top: 0; left: 0; right: 0; overflow: hidden; }
+/* column header (inside the stage so it lines up with the rows, scrollbar or not) */
+.colhead {
+  position: absolute; top: 0; left: 0; right: 0; height: var(--head-h); z-index: 3;
+  border-bottom: 1px solid var(--border); background: var(--bg-soft);
+  font-size: 10.5px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--fg-muted);
+}
+.colhead > span { position: absolute; top: 0; height: 100%; display: flex; align-items: center;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.colhead .ch-date { left: 10px; }
+.colhead .ch-refs { justify-content: flex-end; }
+.colhead .ch-graph { padding-left: 10px; }
+.colhead .ch-rows { position: absolute; top: 0; right: 0; height: 100%; container-type: inline-size; container-name: rows; }
+.colhead .ch-row { position: static; height: 100%; cursor: default; }
+.colhead .ch-row > span { overflow: hidden; text-overflow: ellipsis; }
+.colhead .ch-avatar { background: transparent; }
+.graph-body { position: absolute; top: var(--head-h); left: 0; right: 0; bottom: 0; overflow: hidden; }
+/* branch and tag labels, GitLab style: right-aligned next to the graph, pointing at their commit */
+.labels { position: absolute; top: 0; bottom: 0; overflow: hidden; }
+.ref-label {
+  position: absolute; left: 0; right: 0; height: var(--row-h); display: flex; align-items: center;
+  justify-content: flex-end; gap: 4px; padding-right: 10px;
+}
+.ref-label .pill { max-width: 150px; min-width: 0; flex: 0 1 auto; }
+.ref-label .pill.more { flex: none; }
 .stage.sticky { position: sticky; }
 #canvas { position: absolute; top: 0; left: 0; display: block; }
 .splitter {
@@ -158,7 +183,8 @@ main { position: relative; flex: 1 1 auto; display: flex; min-height: 0; }
 .pill svg { width: 11px; height: 11px; flex: none; stroke-width: 2.4; }
 .pill span { overflow: hidden; text-overflow: ellipsis; line-height: 17px; }
 .pill.head { color: #fff; background: var(--c); }
-.pill.remote { background: transparent; color: var(--remote-fg); border-color: var(--border-strong); font-weight: 500; }
+.pill.remote { color: #fff; background: var(--c); }
+.pill .sync { opacity: .85; }
 .pill.tag { background: var(--tag-bg); color: var(--tag-fg); }
 .pill.current { outline: 1.5px solid var(--c); outline-offset: 1.5px; margin: 0 2px; }
 .pill.detached { background: var(--fg); color: var(--bg); }
