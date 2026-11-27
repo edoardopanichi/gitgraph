@@ -230,7 +230,7 @@ class GitGraphServer(ThreadingHTTPServer):
                     from . import avatars
                     from .browser import cache_dir
                     host = avatars.detect_host(self.repo)
-                    self._avatar_service = avatars.AvatarService(host, cache_dir()) if host else None
+                    self._avatar_service = avatars.AvatarService(host, cache_dir(), repo=self.repo) if host else None
                     self._avatar_ready = True
         return self._avatar_service
 
@@ -431,9 +431,12 @@ class Handler(BaseHTTPRequestHandler):
             super().log_message(fmt, *args)
 
     # ---- helpers -------------------------------------------------------
-    def _headers(self, status: int, ctype: str, length: Optional[int] = None) -> None:
+    def _headers(self, status: int, ctype: str, length: Optional[int] = None,
+                 extra: Optional[Dict[str, str]] = None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", ctype)
+        for name, value in (extra or {}).items():
+            self.send_header(name, value)
         if length is not None:
             self.send_header("Content-Length", str(length))
         self.send_header("Cache-Control", "no-store")
@@ -442,8 +445,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy", CSP)
         self.end_headers()
 
-    def _send(self, status: int, body: bytes, ctype: str) -> None:
-        self._headers(status, ctype, len(body))
+    def _send(self, status: int, body: bytes, ctype: str, extra: Optional[Dict[str, str]] = None) -> None:
+        self._headers(status, ctype, len(body), extra)
         try:
             self.wfile.write(body)
         except ConnectionError:  # broken pipe / reset / aborted (Windows)
@@ -591,8 +594,12 @@ class Handler(BaseHTTPRequestHandler):
         if sha is not None and not gitdata.is_sha(sha):
             raise ValueError("bad commit id")
         found = service.get(email, sha) if service is not None else None
-        if not found:  # "no picture" is a normal answer, not an error (keeps consoles clean)
-            self._send(204, b"", "text/plain")
+        if not found:
+            retry_s = service.retry_after(email) if service is not None else 0.0
+            if retry_s > 0:  # the host could not be asked right now: the page asks again later
+                self._send(503, b"", "text/plain", {"Retry-After": str(int(retry_s) + 1)})
+                return
+            self._send(204, b"", "text/plain")  # "no picture" is a normal answer, not an error
             return
         data, ctype = found
         self._send(200, data, ctype)

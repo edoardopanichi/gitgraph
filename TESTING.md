@@ -165,6 +165,16 @@ Originally reported by the user on Windows (fixed on macOS, verified above):
    before the login; those are now asked again (`avatars.LOOKUP_VERSION`, `auth` in the cache
    metadata).
 
+   **Still initials with 1.1.1 (2026/11/27, fixed in 1.1.2):** the page asks once per author,
+   with the author's *newest* commit in the graph. That is often a local-only commit or merge
+   GitLab does not know, so GitLab answered nothing and only the public-email lookup was left.
+   A slow GraphQL answer (> 6 s; a cold first lookup measured 5 s) or a 5xx/429 was treated as
+   "offline": nothing cached, and the page never asked again. Now: the commit asked about is the
+   author's newest pushed non-merge commit (`git log --remotes --no-merges --author=<email>`,
+   ~70 ms), then the shown one; GraphQL gets 15 s and any failure falls back to the email
+   lookup; network trouble answers `503` + `Retry-After` and the page asks again (3 tries).
+   `LOOKUP_VERSION` 3 re-asks the misses cached by 1.1.1.
+
    **Launch page (2026/11/27):** a cold Chromium start takes ~2-3 s on Windows, during which the
    private launch page is visible; it used to be a bare "Open gitgraph" link. It now shows the
    logo and "Opening <repo>…" in the app's colours and forwards with `location.replace` (meta

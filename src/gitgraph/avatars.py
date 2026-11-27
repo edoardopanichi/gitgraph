@@ -7,9 +7,10 @@
 * GitLab (gitlab.com or self-hosted): GitLab is asked who wrote the commit
   (GraphQL), which matches the commit email against all of a user's verified
   emails, like GitLab's own pages. Private projects need a token the user
-  already has (``GITLAB_TOKEN`` or a ``glab auth login`` for that server). If
-  the project is not visible, the ``/api/v4/avatar`` lookup is used, which
-  only knows public profile emails. Gravatar answers are ignored: only
+  already has (``GITLAB_TOKEN`` or a ``glab auth login`` for that server).
+  The commit asked about is the author's newest pushed non-merge commit
+  (GitLab cannot know local-only commits). If GitLab cannot answer, the
+  ``/api/v4/avatar`` lookup is used, which only knows public profile emails. Gravatar answers are ignored: only
   pictures people uploaded to the host.
 
 Nothing else is ever contacted: other hosts and failures (offline, private
@@ -42,11 +43,13 @@ HIT_TTL_S = 7 * 24 * 3600
 MISS_TTL_S = 24 * 3600
 # Bumped when lookups find more pictures than before: "no picture" answers of older
 # versions are then asked again instead of being trusted for MISS_TTL_S.
-LOOKUP_VERSION = 2
+LOOKUP_VERSION = 3
 MAX_BYTES = 512 * 1024  # one picture
 CACHE_MAX_BYTES = 20 * 1024 * 1024  # whole avatar cache on disk (least recently used go first)
 SESSION_MAX_LOOKUPS = 300  # network lookups per gitgraph run, however many authors a repo has
 TIMEOUT_S = 6.0
+GRAPHQL_TIMEOUT_S = 15.0  # GitLab resolves the commit through Gitaly: slower on big repositories
+RETRY_S = 120.0  # after network trouble, ask again this much later (not remembered on disk)
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}  # no SVG
 _USER_AGENT = "gitgraph/%s (+https://github.com/edoardopanichi/gitgraph)" % __version__
 _NOREPLY = re.compile(r"^(?:(\d+)\+)?([A-Za-z0-9-]+)@users\.noreply\.github\.com$", re.I)
@@ -159,10 +162,12 @@ class AvatarService:
     """Looks up and caches author pictures. Thread-safe; ``get`` may block on the network."""
 
     def __init__(self, host: Dict[str, str], cache_dir: str, token: Optional[str] = None,
-                 opener=None) -> None:
+                 opener=None, repo: Optional[str] = None) -> None:
         """``token``: None finds one the user already has (env, gh/glab login) on first use;
-        "" means no token."""
+        "" means no token. ``repo``: the local repository, used to pick a pushed commit
+        of the author for GitLab."""
         self.host = host
+        self.repo = repo
         self.cache_dir = os.path.join(cache_dir, "avatars")
         self._token = token
         self._token_checked = token is not None
@@ -269,10 +274,10 @@ class AvatarService:
 
     # ---- network -------------------------------------------------------
     def _request(self, url: str, headers: Optional[Dict[str, str]] = None, max_bytes: int = MAX_BYTES,
-                 body: Optional[bytes] = None):
+                 body: Optional[bytes] = None, timeout_s: float = TIMEOUT_S):
         req = urllib.request.Request(url, data=body, headers=dict({"User-Agent": _USER_AGENT}, **(headers or {})))
         with self._net:
-            with self._open(req, timeout=TIMEOUT_S) as res:
+            with self._open(req, timeout=timeout_s) as res:
                 data = res.read(max_bytes + 1)
                 if len(data) > max_bytes:
                     raise ValueError("response too large")
@@ -338,17 +343,20 @@ class AvatarService:
                            "variables": {"project": self.host["path"], "sha": sha}}).encode("utf-8")
         headers = dict({"Content-Type": "application/json", "Accept": "application/json"}, **self._auth(url))
         try:
-            data, _, _ = self._request(url, headers, max_bytes=64 * 1024, body=body)
+            data, _, _ = self._request(url, headers, max_bytes=64 * 1024, body=body, timeout_s=GRAPHQL_TIMEOUT_S)
+            answer = json.loads(data.decode("utf-8")) or {}
         except urllib.error.HTTPError as exc:
             if exc.code == 401 and "Authorization" in headers:
                 _debug("the GitLab token was rejected (expired?): continuing without it")
                 self._token = ""
-                return False, None
-            if exc.code in (403, 404, 405):  # GraphQL off or blocked: the email lookup may still work
-                _debug("GitLab GraphQL unavailable (HTTP %s)" % exc.code)
-                return False, None
-            raise
-        answer = json.loads(data.decode("utf-8")) or {}
+            else:  # GraphQL off, blocked, overloaded...: the email lookup may still work
+                _debug("%s: GitLab GraphQL unavailable (HTTP %s)" % (email, exc.code))
+            return False, None
+        except (urllib.error.URLError, OSError, ValueError) as exc:  # e.g. a slow server timing out
+            _debug("%s: GitLab GraphQL failed (%s: %s)" % (email, type(exc).__name__, exc))
+            return False, None
+        if not isinstance(answer, dict):
+            return False, None
         project = (answer.get("data") or {}).get("project")
         if not project:
             _debug("%s: project %s not visible%s" % (
@@ -356,16 +364,35 @@ class AvatarService:
             return False, None
         commit = ((project.get("repository") or {}).get("tree") or {}).get("lastCommit") or {}
         same = commit.get("sha") == sha or (commit.get("authorEmail") or "").lower() == email.lower()
-        if not same:  # e.g. an empty commit: GitLab names an earlier one
+        if not same:  # unknown to GitLab (not pushed), or an empty commit: GitLab names another
+            _debug("%s: GitLab does not know commit %s" % (email, sha[:12]))
             return False, None
         avatar = (commit.get("author") or {}).get("avatarUrl")
         if not avatar:
             return True, None  # GitLab knows no user with this email
         return True, urllib.parse.urljoin(self.host["base"] + "/", avatar)
 
+    def _pushed_commit(self, email: str) -> Optional[str]:
+        """The author's newest non-merge commit on a remote-tracking branch: one GitLab
+        knows (the commit shown may be local only) and that GitLab attributes to them."""
+        if not self.repo:
+            return None
+        try:
+            out = gitdata.run_git(self.repo, ["log", "--remotes", "--no-merges", "-1", "--format=%H",
+                                              "--fixed-strings", "--regexp-ignore-case",
+                                              "--author=<%s>" % email], timeout_s=10)
+        except (gitdata.GitError, OSError, subprocess.SubprocessError):
+            return None
+        sha = out.decode("ascii", "ignore").strip()
+        return sha if gitdata.is_sha(sha) else None
+
     def _gitlab_avatar_url(self, email: str, sha: Optional[str] = None) -> Optional[str]:
-        if sha:
-            answered, avatar = self._gitlab_commit_author(email, sha)
+        shas = []
+        for candidate in (self._pushed_commit(email), sha):
+            if candidate and candidate not in shas:
+                shas.append(candidate)
+        for candidate in shas:
+            answered, avatar = self._gitlab_commit_author(email, candidate)
             if answered:
                 return avatar
         # only matches a user's public profile email
@@ -385,6 +412,12 @@ class AvatarService:
         return self._download_image(url) if url else None
 
     # ---- public --------------------------------------------------------
+    def retry_after(self, email: str) -> float:
+        """Seconds until ``email`` may be looked up again after network trouble (0: it was
+        a real answer, the picture or "no picture")."""
+        until = self._session_miss.get(self._key((email or "").strip()), 0.0)
+        return max(0.0, until - time.time())
+
     def get(self, email: str, sha: Optional[str] = None) -> Optional[Tuple[bytes, str]]:
         """``(image bytes, content type)`` for the author, or None (show initials)."""
         email = (email or "").strip()
@@ -415,15 +448,15 @@ class AvatarService:
                 _debug("%s: HTTP %s from %s" % (email, exc.code, exc.geturl() if hasattr(exc, "geturl") else "?"))
                 if exc.code == 404 and self.host["kind"] == "gitlab":
                     result = None  # GitLab: no such user, a real answer
-                else:  # rate limits, unpushed commits, private instance...: not an answer
-                    self._session_miss[key] = time.time() + 600
+                else:  # rate limits, private instance...: not an answer
+                    self._session_miss[key] = time.time() + RETRY_S
                     return None
             except _NoAnswer:
                 _debug("%s: not asked (no commit to look up, or rate limited)" % email)
                 return None
             except (urllib.error.URLError, OSError, ValueError) as exc:
                 _debug("%s: %s: %s" % (email, type(exc).__name__, exc))
-                self._session_miss[key] = time.time() + 600  # offline or similar
+                self._session_miss[key] = time.time() + RETRY_S  # offline or similar
                 return None
             if not result:
                 _debug("%s: the host has no picture for this author" % email)

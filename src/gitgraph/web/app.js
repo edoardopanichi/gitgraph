@@ -119,6 +119,7 @@
   var avatarCache = new Map(); // lower-case email -> blob URL | null | 'pending'
   var avatarQueue = [];
   var avatarActive = 0;
+  var avatarTries = new Map(); // lower-case email -> lookups that the host could not answer
   function avatarFor(email, sha) {
     if (!S.meta || !S.meta.avatars || !email) return null;
     var key = email.toLowerCase();
@@ -141,6 +142,15 @@
   function fetchAvatar(email, sha) {
     var key = email.toLowerCase();
     fetch('api/avatar?email=' + encodeURIComponent(email) + (sha ? '&sha=' + sha : '')).then(function (res) {
+      if (res.status === 503) { // host not reachable right now: ask again later (a few times)
+        var tries = (avatarTries.get(key) || 0) + 1;
+        avatarTries.set(key, tries);
+        if (tries < 4) {
+          var wait_s = Math.min(600, Math.max(5, parseInt(res.headers.get('Retry-After'), 10) || 120));
+          setTimeout(function () { avatarCache.delete(key); invalidateRows(); schedule(); }, wait_s * 1000);
+        }
+        return null;
+      }
       return res.status === 200 ? res.blob() : null; // 204: no picture
     }).then(function (blob) {
       avatarCache.set(key, blob ? URL.createObjectURL(blob) : null);
