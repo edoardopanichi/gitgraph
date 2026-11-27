@@ -96,7 +96,39 @@ one). It is skipped otherwise; check the `-rs` summary so a skip is not mistaken
 
 ## 4. Windows: what to look at first
 
-Reported by the user on Windows (fixed on macOS, **not yet verified on Windows**):
+### Verified on Windows (2026/11/27)
+
+Windows 11 (10.0.26300), Python 3.13, git 2.54 (Git for Windows), Node 24, Chrome 158, display
+at 125 %. Automated suite: 85 passed, 2 skipped (the POSIX-only and trailing-space cases);
+`test_ui.py` ran (not skipped) and `node --test` passed. Checked by hand or by script:
+
+- `gitgraph.exe` / `git graph --version`; Chrome found under `Program Files`.
+- `--detach`: returns in ~1 s, **no console window**, not even a transient one (windowed
+  processes polled every 100 ms for 8 s); closing the window ends the server ~4 s later; no
+  `git.exe` left; the launch file is deleted; no token in any process command line.
+- Foreground: a real console **Ctrl+C** ends it at once (exit 0); closing the window ends it ~4 s
+  later. To send Ctrl+C from a script, start the target in its own console and call
+  `AttachConsole` + `GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0)` from a helper process. The
+  target must not inherit "ignore Ctrl+C" (`SetConsoleCtrlHandler(NULL, TRUE)`): agent and CI
+  shells often have it set, so launch through a wrapper that calls
+  `SetConsoleCtrlHandler(NULL, FALSE)` first, or every target (even `time.sleep`) ignores it.
+- Repository paths: spaces + non-ASCII (`with space é ü 日本`), a junction, a UNC path
+  (`\\localhost\C$\...`), an 8.3 short path, a subfolder, the `.git` folder.
+- Output to a cp1252 pipe with a non-ASCII repo path: no crash.
+- Two `gitgraph -p 8765`: the second fails with `WinError 10048`.
+- 60k-commit synthetic repo (41 branches): full `/api/log` (7 MB) in 0.58 s; 20 log streams
+  aborted mid-way leave no `git.exe log` behind; a commit from another terminal reaches the page
+  (`event: refs`) within ~1 s.
+- Author pictures on this GitHub repo: fetched (~1 s), then served from
+  `%LOCALAPPDATA%\gitgraph\avatars`; the `gh auth token` lookup opens no window.
+- `test_ui.py`'s feature plan at 125 % and 150 % device scale: audit clean, canvas sharp; the
+  17 px classic scrollbar keeps the header aligned.
+
+Not done yet on Windows: `--tab` and the no-Chromium fallback by hand (covered only by
+`test_cli.py` with fake browsers), Brave-only/Edge-only machines, another drive and a real
+network share, `core.autocrlf`/`core.longpaths` in the details panel, the git/git clone.
+
+Originally reported by the user on Windows (fixed on macOS, verified above):
 
 1. **A black console window opened with the app and stayed open.** The default is now to stay in
    the launching terminal (no new process); `--detach` uses `CREATE_NO_WINDOW` instead of
