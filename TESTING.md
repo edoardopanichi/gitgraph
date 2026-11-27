@@ -136,7 +136,8 @@ Originally reported by the user on Windows (fixed on macOS, verified above):
    console flashes every 1.5 s (the ref watcher runs git; `gitdata._POPEN_FLAGS` adds
    `CREATE_NO_WINDOW` to every git call). If a window still appears, check which process owns
    it (Task Manager > Details, or Process Explorer) - it could be `gitgraph.exe`'s launcher,
-   `python.exe`, `git.exe` or `gh.exe` (avatar token lookup in `avatars._github_token`).
+   `python.exe`, `git.exe`, `gh.exe` or `glab.exe` (avatar token lookups in
+   `avatars._github_token` / `_gitlab_token`).
 2. **Ctrl+C should stop it from the launching terminal.** `serve_forever` polls every 0.25 s so
    Python can handle the signal; verify in cmd.exe, PowerShell and Windows Terminal.
 3. **Author pictures "don't work properly".** Run with `set GITGRAPH_DEBUG=1` (PowerShell:
@@ -147,6 +148,18 @@ Originally reported by the user on Windows (fixed on macOS, verified above):
    rate limit (60/h without a token); TLS/proxy errors (`CERTIFICATE_VERIFY_FAILED` on corporate
    networks); the cache folder `%LOCALAPPDATA%\gitgraph\avatars` not writable. Also check that
    `blob:` images render (CSP in `server.py`).
+
+   **GitLab (found 2026/11/27, fixed):** GitLab's `/api/v4/avatar` matches only the *public
+   email* of a profile, which most people leave empty, so nearly every GitLab author showed
+   initials. gitgraph now asks GitLab's GraphQL API who wrote the commit
+   (`project.repository.tree(ref: sha).lastCommit.author.avatarUrl`), which matches any verified
+   email, and falls back to the email lookup when the project is not visible. Private projects
+   need `GITLAB_TOKEN` (`read_api`) or a `glab auth login` for that server; an SSH key does not
+   help. Verified live on a public gitlab.com project without a token (an author with no public
+   email now gets their picture). To verify on a private server: `glab auth login --hostname
+   <server>`, then `GITGRAPH_DEBUG=1 gitgraph`; "project ... not visible" means no usable token.
+   Not yet checked: whether `glab config get token` also returns a token that `glab` keeps only
+   in the system keyring (`glab auth login --use-keyring`); if not, use `GITLAB_TOKEN`.
 
 Other Windows risks:
 
