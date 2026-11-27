@@ -8,7 +8,9 @@
   (GraphQL), which matches the commit email against all of a user's verified
   emails, like GitLab's own pages. Private projects need a token the user
   already has (``GITLAB_TOKEN`` or a ``glab auth login`` for that server).
-  The commit asked about is the author's newest pushed non-merge commit
+  The token's owner (you) is recognised by any of their verified emails and
+  gets their own profile picture, even for commits not pushed yet.
+  For others, the commit asked about is the author's newest pushed non-merge commit
   (GitLab cannot know local-only commits). If GitLab cannot answer, the
   ``/api/v4/avatar`` lookup is used, which only knows public profile emails. Gravatar answers are ignored: only
   pictures people uploaded to the host.
@@ -43,7 +45,7 @@ HIT_TTL_S = 7 * 24 * 3600
 MISS_TTL_S = 24 * 3600
 # Bumped when lookups find more pictures than before: "no picture" answers of older
 # versions are then asked again instead of being trusted for MISS_TTL_S.
-LOOKUP_VERSION = 3
+LOOKUP_VERSION = 4
 MAX_BYTES = 512 * 1024  # one picture
 CACHE_MAX_BYTES = 20 * 1024 * 1024  # whole avatar cache on disk (least recently used go first)
 SESSION_MAX_LOOKUPS = 300  # network lookups per gitgraph run, however many authors a repo has
@@ -181,6 +183,8 @@ class AvatarService:
         self.max_cache_bytes = CACHE_MAX_BYTES
         self.max_lookups = SESSION_MAX_LOOKUPS
         self._net = threading.Semaphore(3)  # be polite to the host
+        self._me: Optional[Tuple[frozenset, Optional[str]]] = None  # token owner: (emails, avatar URL)
+        self._me_lock = threading.Lock()
 
     # ---- cache ---------------------------------------------------------
     def _key(self, email: str) -> str:
@@ -386,7 +390,44 @@ class AvatarService:
         sha = out.decode("ascii", "ignore").strip()
         return sha if gitdata.is_sha(sha) else None
 
+    def _gitlab_me(self) -> Tuple[frozenset, Optional[str]]:
+        """The token owner's verified emails and avatar URL (asked once per run)."""
+        with self._me_lock:
+            if self._me is not None:
+                return self._me
+            emails: set = set()
+            avatar = None
+            if self._host_token():
+                try:
+                    url = self.host["base"] + "/api/v4/user"
+                    data, _, _ = self._request(url, dict({"Accept": "application/json"}, **self._auth(url)),
+                                               max_bytes=64 * 1024)
+                    user = json.loads(data.decode("utf-8")) or {}
+                    # email: the primary email, verified by GitLab; the others may be blank
+                    emails.update(user.get(k) or "" for k in ("email", "commit_email", "public_email"))
+                    avatar = user.get("avatar_url") or None
+                    url = self.host["base"] + "/api/v4/user/emails"
+                    data, _, _ = self._request(url, dict({"Accept": "application/json"}, **self._auth(url)),
+                                               max_bytes=64 * 1024)
+                    extra = json.loads(data.decode("utf-8")) or []
+                    if isinstance(extra, list):
+                        emails.update(e.get("email") or "" for e in extra
+                                      if isinstance(e, dict) and e.get("confirmed_at"))
+                except urllib.error.HTTPError as exc:
+                    if exc.code == 401:
+                        _debug("the GitLab token was rejected (expired?): continuing without it")
+                        self._token = ""
+                    else:
+                        _debug("could not ask GitLab who the token belongs to (HTTP %s)" % exc.code)
+                except (urllib.error.URLError, OSError, ValueError, AttributeError) as exc:
+                    _debug("could not ask GitLab who the token belongs to (%s)" % type(exc).__name__)
+            self._me = (frozenset(e.strip().lower() for e in emails if e and "@" in e), avatar)
+            return self._me
+
     def _gitlab_avatar_url(self, email: str, sha: Optional[str] = None) -> Optional[str]:
+        my_emails, my_avatar = self._gitlab_me()
+        if email.lower() in my_emails:  # you: no need to find a commit GitLab knows
+            return urllib.parse.urljoin(self.host["base"] + "/", my_avatar) if my_avatar else None
         shas = []
         for candidate in (self._pushed_commit(email), sha):
             if candidate and candidate not in shas:
