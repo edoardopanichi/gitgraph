@@ -158,8 +158,20 @@ Originally reported by the user on Windows (fixed on macOS, verified above):
    help. Verified live on a public gitlab.com project without a token (an author with no public
    email now gets their picture). To verify on a private server: `glab auth login --hostname
    <server>`, then `GITGRAPH_DEBUG=1 gitgraph`; "project ... not visible" means no usable token.
-   Not yet checked: whether `glab config get token` also returns a token that `glab` keeps only
-   in the system keyring (`glab auth login --use-keyring`); if not, use `GITLAB_TOKEN`.
+   Verified on a private self-hosted server with a `glab` login whose token is in the Windows
+   keyring (`glab config get token` returns it): ~0.8 s once for the token, then ~0.7 s per
+   author. Two traps met on the way: an older pipx install (check `gitgraph --version` and which
+   `gitgraph` runs first on PATH), and "no picture" answers cached by an older version or
+   before the login; those are now asked again (`avatars.LOOKUP_VERSION`, `auth` in the cache
+   metadata).
+
+   **Launch page (2026/11/27):** a cold Chromium start takes ~2-3 s on Windows, during which the
+   private launch page is visible; it used to be a bare "Open gitgraph" link. It now shows the
+   logo and "Opening <repo>…" in the app's colours and forwards with `location.replace` (meta
+   refresh as fallback); the link appears only after 4 s. The first `api/meta` (~10 git calls,
+   ~0.7 s on Windows) is now prepared while the browser starts (`GitGraphServer.warm_up`), and the
+   watcher's first signature no longer delays the browser launch: graph data requested ~2.2 s
+   after `gitgraph` instead of ~4.3 s on the same machine.
 
 Other Windows risks:
 

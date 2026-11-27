@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import json
 import os
 import pathlib
 import secrets
@@ -71,23 +72,62 @@ def find_chromium() -> Optional[str]:
     return None
 
 
-def write_launch_file(url: str) -> str:
+# Shown while the browser goes on to the server (a moment, or ~2-3 s while a cold
+# Chromium starts): the app's colours and logo instead of a bare link. The link only
+# appears if forwarding seems stuck.
+_LAUNCH_PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark">
+<title>%(title)s</title>
+<meta http-equiv="refresh" content="0;url=%(url)s">
+<style>
+:root { --bg: #ffffff; --fg: #4b5563; --muted: #8a93a3; --accent: #3e63dd; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #111418; --fg: #b4bcc8; --muted: #6f7988; --accent: #6e8efb; }
+}
+html, body { height: 100%%; margin: 0; background: var(--bg); }
+body { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
+  font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, Arial, sans-serif;
+  color: var(--fg); }
+svg { width: 56px; height: 56px; animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50%% { opacity: .55; transform: scale(.94); } }
+.name { font-weight: 600; }
+a { color: var(--accent); font-size: 13px; visibility: hidden; animation: show 0s 4s forwards; }
+@keyframes show { to { visibility: visible; } }
+@media (prefers-reduced-motion: reduce) { svg { animation: none; } }
+</style></head>
+<body>
+<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#1f2937"/><g fill="none"
+ stroke-width="2.4" stroke-linecap="round"><path d="M10 10v12" stroke="#f472b6"/><path d="M22 13c0 5-6 6-11 9"
+ stroke="#34d399"/></g><circle cx="10" cy="8" r="3" fill="#f472b6"/><circle cx="10" cy="24" r="3"
+ fill="#f472b6"/><circle cx="22" cy="11" r="3" fill="#34d399"/></svg>
+<div>Opening <span class="name">%(name)s</span>&hellip;</div>
+<a href="%(url)s">Not opening? Click here</a>
+<script>location.replace(%(url_js)s);</script>
+</body></html>
+"""
+
+
+def write_launch_file(url: str, name: str = "gitgraph") -> str:
     """Write a private (0600) page that forwards the browser to ``url``.
 
     Browsers are started with this file's path instead of the URL, so the
     one-time launch code never appears on a command line that other local
-    users can read with ``ps``. Returns the file path.
+    users can read with ``ps``. ``name`` (the repository) is shown while the
+    page forwards. Returns the file path.
     """
     folder = os.path.join(cache_dir(), "launch")
     os.makedirs(folder, mode=0o700, exist_ok=True)
     _sweep_old_launch_files(folder)
     path = os.path.join(folder, "open-%s.html" % secrets.token_hex(8))
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    safe = html.escape(url, quote=True)
-    page = (
-        '<!doctype html><meta charset="utf-8"><title>gitgraph</title>'
-        '<meta http-equiv="refresh" content="0;url=%s"><a href="%s">Open gitgraph</a>' % (safe, safe)
-    )
+    # in a <script>: JSON, with "<", ">" and "&" escaped so it cannot end the element
+    url_js = json.dumps(url).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    page = _LAUNCH_PAGE % {
+        "url": html.escape(url, quote=True),
+        "url_js": url_js,
+        "name": html.escape(name),
+        "title": html.escape(name + " - gitgraph" if name != "gitgraph" else "gitgraph"),
+    }
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(page)
     return path

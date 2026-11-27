@@ -94,6 +94,23 @@ def test_meta(server, repo):
     assert len(meta["signature"]) == 40
 
 
+def test_first_meta_is_prepared_and_a_later_change_is_still_announced(server, repo):
+    assert server._first_meta_done.wait(10)  # computed while the browser would be starting
+    repo.git("branch", "late")  # changes after the warm-up
+    status, first = get_json(server, "api/meta")
+    assert "late" not in {r["name"] for r in first["refs"]}  # the prepared answer...
+    sock = socket.create_connection(("127.0.0.1", server.port), timeout=10)
+    sock.sendall(("GET /%s/api/events HTTP/1.0\r\nHost: 127.0.0.1:%d\r\n\r\n" % (server.token, server.port)).encode())
+    f = sock.makefile("rb")
+    assert f.readline().startswith(b"HTTP/1.0 200")
+    assert read_event(f) == ("hello", first["signature"])
+    assert read_event(f)[0] == "refs"  # ...is followed by the change, so the page refreshes
+    f.close()
+    sock.close()
+    status, again = get_json(server, "api/meta")
+    assert "late" in {r["name"] for r in again["refs"]}  # used once only
+
+
 def parse_stream(body):
     text = body.decode("utf-8")
     assert text.endswith("\x1eEND\t0\n"), text[-40:]

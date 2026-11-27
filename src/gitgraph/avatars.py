@@ -40,6 +40,9 @@ from . import __version__, gitdata
 
 HIT_TTL_S = 7 * 24 * 3600
 MISS_TTL_S = 24 * 3600
+# Bumped when lookups find more pictures than before: "no picture" answers of older
+# versions are then asked again instead of being trusted for MISS_TTL_S.
+LOOKUP_VERSION = 2
 MAX_BYTES = 512 * 1024  # one picture
 CACHE_MAX_BYTES = 20 * 1024 * 1024  # whole avatar cache on disk (least recently used go first)
 SESSION_MAX_LOOKUPS = 300  # network lookups per gitgraph run, however many authors a repo has
@@ -200,7 +203,11 @@ class AvatarService:
                 return data, info["type"]
             except OSError:
                 return None
-        return (None, "") if age <= MISS_TTL_S else None
+        if age > MISS_TTL_S or info.get("m") != LOOKUP_VERSION:
+            return None
+        if not info.get("auth") and self._host_token():
+            return None  # answered without a token; one is there now (e.g. after glab auth login)
+        return None, ""
 
     def _store(self, key: str, data: Optional[bytes], ctype: str) -> None:
         try:
@@ -213,7 +220,8 @@ class AvatarService:
                 os.replace(tmp, img)
             tmp = meta + ".tmp%d" % threading.get_ident()
             with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump({"t": time.time(), "type": ctype if data is not None else ""}, fh)
+                json.dump({"t": time.time(), "type": ctype if data is not None else "",
+                           "m": LOOKUP_VERSION, "auth": bool(self._token)}, fh)
             os.replace(tmp, meta)
         except OSError:
             return  # a read-only cache only costs repeated lookups

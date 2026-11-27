@@ -19,7 +19,7 @@ import socketserver
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, gitdata
@@ -143,7 +143,9 @@ class RepoWatcher(threading.Thread):
         self.lifetime = lifetime
         self.events = events
         self.interval_s = interval_s
-        self.signature = gitdata.repo_signature(repo)
+        # computed on first use (by the start-up warm-up), not here: on Windows
+        # each git call costs ~60 ms and the browser should start right away
+        self.signature: Optional[str] = None
         self._stop_event = threading.Event()
 
     def stop(self) -> None:
@@ -155,16 +157,19 @@ class RepoWatcher(threading.Thread):
         With no page connected the poller is idle and its value may be old;
         refreshing it then cannot hide a change from anybody.
         """
-        if self.lifetime.clients <= 0:
-            self.signature = gitdata.repo_signature(self.repo)
-        return self.signature
+        sig = self.signature
+        if sig is None or self.lifetime.clients <= 0:
+            sig = self.signature = gitdata.repo_signature(self.repo)
+        return sig
 
     def run(self) -> None:
         while not self._stop_event.wait(self.interval_s):
             if self.lifetime.clients <= 0:
                 continue
             sig = gitdata.repo_signature(self.repo)
-            if sig != self.signature:
+            if self.signature is None:
+                self.signature = sig  # nobody has seen a value yet: nothing to announce
+            elif sig != self.signature:
                 self.signature = sig
                 self.events.publish("refs", sig)
 
@@ -205,6 +210,9 @@ class GitGraphServer(ThreadingHTTPServer):
         self._avatar_ready = avatar_service is not None or not avatars
         self._launch_lock = threading.Lock()
         self.launch_file: Optional[str] = None  # private redirect page handed to the browser
+        self._first_meta: Optional[Tuple[float, Dict[str, object]]] = None
+        self._first_meta_done = threading.Event()
+        self._warming = False
 
     def server_bind(self) -> None:
         # HTTPServer.server_bind calls socket.getfqdn(), a reverse DNS lookup
@@ -225,6 +233,46 @@ class GitGraphServer(ThreadingHTTPServer):
                     self._avatar_service = avatars.AvatarService(host, cache_dir()) if host else None
                     self._avatar_ready = True
         return self._avatar_service
+
+    def meta(self) -> Dict[str, object]:
+        """What ``api/meta`` returns. The signature is taken first: a change after
+        it is then announced to the page, never missed."""
+        signature = self.watcher.current()
+        refs = gitdata.list_refs(self.repo)
+        return {
+            "version": __version__,
+            "repo": _repo_name(self.repo),
+            "path": self.repo,
+            "head": gitdata.head_info(self.repo),
+            "refs": [r.to_json() for r in refs],
+            "defaults": self.defaults,
+            "signature": signature,
+            "avatars": self.avatar_service() is not None,
+        }
+
+    def warm_up(self) -> None:
+        """Prepare the first page's ``api/meta`` while the browser starts (seconds on
+        a cold start); about ten git calls that would otherwise delay the graph."""
+        try:
+            self._first_meta = (time.monotonic(), self.meta())
+        except Exception:  # noqa: BLE001 - the request computes it again and reports the error
+            self._first_meta = None
+        finally:
+            self._first_meta_done.set()
+
+    def take_first_meta(self, max_age_s: float = 10.0) -> Optional[Dict[str, object]]:
+        """The warmed-up meta, once, if still fresh (else None: compute it now)."""
+        if not self._warming or not self._first_meta_done.wait(15.0):
+            return None
+        prepared, self._first_meta = self._first_meta, None
+        if prepared is None or time.monotonic() - prepared[0] > max_age_s:
+            return None
+        return prepared[1]
+
+    @property
+    def meta_name(self) -> str:
+        """The repository's display name (as in ``api/meta``)."""
+        return _repo_name(self.repo)
 
     @property
     def url(self) -> str:
@@ -267,6 +315,9 @@ class GitGraphServer(ThreadingHTTPServer):
 
     def run(self) -> None:
         """Serve until the lifetime policy (or Ctrl+C) says stop."""
+        if not self._warming:
+            self._warming = True
+            threading.Thread(target=self.warm_up, name="gitgraph-warm-up", daemon=True).start()
         self.watcher.start()
 
         def watchdog() -> None:
@@ -467,17 +518,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _meta(self) -> None:
         srv = self.server
-        refs = gitdata.list_refs(srv.repo)
-        self._json({
-            "version": __version__,
-            "repo": _repo_name(srv.repo),
-            "path": srv.repo,
-            "head": gitdata.head_info(srv.repo),
-            "refs": [r.to_json() for r in refs],
-            "defaults": srv.defaults,
-            "signature": srv.watcher.current(),
-            "avatars": srv.avatar_service() is not None,
-        })
+        self._json(srv.take_first_meta() or srv.meta())
 
     def _log(self, q: Dict[str, List[str]]) -> None:
         srv = self.server
@@ -569,7 +610,7 @@ class Handler(BaseHTTPRequestHandler):
         sock: socket.socket = self.connection
         last_ping = time.monotonic()
         try:
-            self.wfile.write(b"retry: 1000\nevent: hello\ndata: %s\n\n" % srv.watcher.signature.encode())
+            self.wfile.write(b"retry: 1000\nevent: hello\ndata: %s\n\n" % srv.watcher.current().encode())
             while True:
                 # The page never sends anything after the request, so the socket
                 # becoming readable means EOF: the window was closed.

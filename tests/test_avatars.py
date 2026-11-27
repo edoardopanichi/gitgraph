@@ -309,3 +309,20 @@ def test_no_remote_means_no_avatars(repo):
         assert off.avatar_service() is None  # --no-avatars
     finally:
         off.server_close()
+
+
+def test_old_or_tokenless_misses_are_asked_again(tmp_path):
+    sha = "5" * 40
+    routes = {GRAPHQL: lambda q: commit_answer(q["variables"]["sha"])}  # "no user"
+    svc, web = service(tmp_path, GITLAB, routes)  # no token
+    assert svc.get("kim@example.com", sha) is None and len(web.calls) == 1
+    assert service(tmp_path, GITLAB, routes)[0].get("kim@example.com", sha) is None  # trusted: still no token
+    svc, web = service(tmp_path, GITLAB, routes, token="new-login")
+    assert svc.get("kim@example.com", sha) is None and len(web.calls) == 1  # made without a token: asked again
+    svc, web = service(tmp_path, GITLAB, routes, token="new-login")
+    assert svc.get("kim@example.com", sha) is None and web.calls == []  # made with one: trusted
+    meta = [n for n in os.listdir(svc.cache_dir) if n.endswith(".json")][0]
+    with open(os.path.join(svc.cache_dir, meta), "w") as fh:
+        json.dump({"t": time.time(), "type": ""}, fh)  # a miss saved by gitgraph 1.1.0
+    svc, web = service(tmp_path, GITLAB, routes, token="new-login")
+    assert svc.get("kim@example.com", sha) is None and len(web.calls) == 1

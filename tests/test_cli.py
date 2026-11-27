@@ -144,9 +144,20 @@ def test_launch_file_is_private(monkeypatch, tmp_path):
     path = browser.write_launch_file("http://127.0.0.1:1/open/abc?x=<b>")
     if os.name != "nt":
         assert os.stat(path).st_mode & 0o777 == 0o600
-    text = open(path).read()
+    text = open(path, encoding="utf-8").read()
     assert "http://127.0.0.1:1/open/abc?x=&lt;b&gt;" in text and "<b>" not in text
     assert browser.file_url(path).startswith("file://")
+
+
+def test_launch_page_shows_the_repo_and_forwards_at_once(monkeypatch, tmp_path):
+    monkeypatch.setattr(browser, "cache_dir", lambda: str(tmp_path))
+    url = "http://127.0.0.1:1/open/abc"
+    text = open(browser.write_launch_file(url, "<my repo>"), encoding="utf-8").read()
+    assert "&lt;my repo&gt;" in text and "<my repo>" not in text
+    assert 'location.replace("%s")' % url in text  # no wait for the meta refresh
+    assert '<meta http-equiv="refresh" content="0;url=%s">' % url in text  # without scripts
+    evil = browser.write_launch_file("http://127.0.0.1:1/open/</script><script>alert(1)//")
+    assert "</script><script>" not in open(evil, encoding="utf-8").read()
 
 
 def test_snap_detection(tmp_path, monkeypatch):
