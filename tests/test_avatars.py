@@ -202,6 +202,61 @@ def test_gitlab_empty_commit_is_not_taken_for_another(tmp_path):
     assert not any("/uploads/" in u for u, _ in web.calls)
 
 
+
+def test_gitlab_asks_about_a_pushed_commit_of_the_author(tmp_path, repo):
+    # the newest commit shown (a local merge) is unknown to GitLab; origin/main has m2
+    svc, web = service(tmp_path, GITLAB, {
+        GRAPHQL: lambda q: commit_answer(q["variables"]["sha"], "/uploads/a.png", email="alice@example.com"),
+        "https://gitlab.example.org/uploads/": (png(), "image/png"),
+    }, repo=str(repo.path))
+    assert svc.get("Alice@Example.com", repo.shas["merge"])[1] == "image/png"
+    assert json.loads(web.bodies[0].decode("utf-8"))["variables"]["sha"] == repo.shas["m2"]
+
+
+def test_gitlab_tries_the_shown_commit_when_gitlab_does_not_know_the_pushed_one(tmp_path, repo):
+    asked = []
+
+    def answer(q):
+        asked.append(q["variables"]["sha"])
+        if q["variables"]["sha"] == repo.shas["m2"]:  # e.g. the remote was force-pushed since
+            return json.dumps({"data": {"project": {"repository": {"tree": None}}}}).encode(), "application/json"
+        return commit_answer(q["variables"]["sha"], "/uploads/a.png")
+    svc, _ = service(tmp_path, GITLAB, {GRAPHQL: answer, "https://gitlab.example.org/uploads/": (png(), "image/png")},
+                     repo=str(repo.path))
+    assert svc.get("alice@example.com", repo.shas["w1"])
+    assert asked == [repo.shas["m2"], repo.shas["w1"]]
+
+
+@pytest.mark.parametrize("failure", [
+    urllib.error.URLError(TimeoutError("timed out")),
+    TimeoutError("timed out"),
+    urllib.error.HTTPError(GRAPHQL, 502, "bad gateway", {}, None),
+    urllib.error.HTTPError(GRAPHQL, 429, "too many", {}, None),
+])
+def test_gitlab_graphql_trouble_falls_back_to_the_email_lookup(tmp_path, failure):
+    svc, web = service(tmp_path, GITLAB, {
+        GRAPHQL: failure,
+        "https://gitlab.example.org/api/v4/avatar": (
+            json.dumps({"avatar_url": "/uploads/k.png"}).encode(), "application/json"),
+        "https://gitlab.example.org/uploads/": (png(), "image/png"),
+    })
+    assert svc.get("kim@example.com", "5" * 40)[1] == "image/png"
+    assert svc.retry_after("kim@example.com") == 0
+
+
+def test_network_trouble_asks_again_later(tmp_path, monkeypatch):
+    svc, web = service(tmp_path, GITLAB, {"https://": urllib.error.URLError("offline")})
+    now = [1000.0]
+    monkeypatch.setattr(avatars.time, "time", lambda: now[0])
+    assert svc.get("lee@example.com") is None
+    assert svc.retry_after("lee@example.com") == avatars.RETRY_S
+    calls = len(web.calls)
+    assert svc.get("lee@example.com") is None and len(web.calls) == calls  # not hammered
+    now[0] += avatars.RETRY_S + 1
+    assert svc.retry_after("lee@example.com") == 0
+    svc.get("lee@example.com")
+    assert len(web.calls) > calls
+
 def test_gitlab_token_sources(tmp_path, monkeypatch):
     from conftest import make_program
     glab = make_program(tmp_path, "glab", (
@@ -266,6 +321,9 @@ class StubService:
         self.asked.append((email, sha))
         return (png(), "image/png") if email == "alice@example.com" else None
 
+    def retry_after(self, email):
+        return 42.0 if email == "offline@example.com" else 0.0
+
 
 def test_server_avatar_endpoint(repo):
     import http.client
@@ -289,6 +347,7 @@ def test_server_avatar_endpoint(repo):
         status, ctype, body = get("api/avatar?email=alice%40example.com&sha=" + repo.shas["m1"])
         assert status == 200 and ctype == "image/png" and body.startswith(b"\x89PNG")
         assert get("api/avatar?email=nobody%40example.com")[0] == 204
+        assert get("api/avatar?email=offline%40example.com")[0] == 503  # the page asks again later
         assert get("api/avatar?email=alice%40example.com&sha=--evil")[0] == 400
         assert stub.asked[0] == ("alice@example.com", repo.shas["m1"])
     finally:

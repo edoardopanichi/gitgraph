@@ -152,7 +152,8 @@ authors' profile pictures. Nothing to configure:
   `GH_TOKEN` or a logged-in `gh` CLI is already there, it is used, which also covers private
   repositories).
 - GitLab: GitLab is asked who wrote each author's commit, so the commit email is matched
-  against all of the user's verified emails, like on GitLab's own pages. Public projects need
+  against all of the user's verified emails, like on GitLab's own pages. The commit asked about
+  is the author's newest *pushed* commit (GitLab can't know local-only commits). Public projects need
   nothing. **Private projects need a token** (an SSH key is not enough: it only works for git,
   not for GitLab's API): `GITLAB_TOKEN` with the `read_api` scope, or a `glab auth login` for
   that server, are used when already there (`GITLAB_TOKEN` only when `GITLAB_HOST` is unset or
@@ -160,7 +161,8 @@ authors' profile pictures. Nothing to configure:
   finds authors whose *public email* in their GitLab profile is the one they commit with.
   Pictures that GitLab would take from Gravatar are ignored; only pictures uploaded to the
   GitLab instance are shown.
-- Other hosts, no picture, offline, rate limits: the coloured initials. No other service is
+- Other hosts, no picture, offline, rate limits: the coloured initials (when the host could not
+  be reached, the page asks again a couple of minutes later). No other service is
   ever contacted, and the page itself never talks to the internet (pictures go through the
   local server).
 - Pictures are cached for 7 days ("no picture" for 1 day, but asked again at once after you
