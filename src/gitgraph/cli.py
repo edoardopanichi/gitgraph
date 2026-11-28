@@ -106,6 +106,17 @@ def _detach_stdio() -> None:
     os.close(devnull)
 
 
+def no_display() -> bool:
+    """Linux/BSD without a graphical session (e.g. over SSH): a browser cannot open a
+    window here, or would open it on someone else's screen. A browser named in
+    ``$GITGRAPH_BROWSER`` or ``$BROWSER`` (e.g. a text browser) is still used."""
+    if os.name == "nt" or sys.platform == "darwin":
+        return False
+    if os.environ.get("GITGRAPH_BROWSER") or os.environ.get("BROWSER"):
+        return False
+    return not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
 def _env_float(name: str, default: float) -> float:
     try:
         return float(os.environ.get(name, default))
@@ -230,6 +241,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
     if args.verbose:
         print("gitgraph: repo resolved in %.0f ms" % ((time.monotonic() - t0) * 1000))
+    if not args.no_open and no_display():
+        print("gitgraph: no display (DISPLAY/WAYLAND_DISPLAY not set): serving only, open the URL below "
+              "in a browser; over SSH: ssh -L PORT:127.0.0.1:PORT, with -p PORT here", file=sys.stderr)
+        args.no_open = True
     if args.detach and not args.no_open:
         return _spawn_detached(args, repo)
     return serve(args, repo)

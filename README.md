@@ -132,6 +132,8 @@ or pressing Ctrl+C there ends it. With `--detach` it runs in the background inst
 without any console window) and exits a few seconds after the last window closes. In `--tab`
 mode a tab whose connection drops without closing (for example one the browser put to sleep)
 keeps the server around for 30 minutes so the tab still works when you come back.
+On Linux without a display (an SSH session, a headless server) it opens nothing: it prints the
+URL and serves until Ctrl+C, as with `--no-open` (forward the port with `ssh -L` and `-p`).
 
 Environment variables:
 

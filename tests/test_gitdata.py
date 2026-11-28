@@ -235,3 +235,44 @@ def test_commit_files_without_file_contents(repo):
     res = gitdata.commit_files(str(repo.path), sha)
     assert res["limited"] is True
     assert res["files"] == [{"added": None, "deleted": None, "path": "only-here.txt", "status": "A"}]
+
+
+def _git_version():
+    out = subprocess.run(["git", "--version"], stdout=subprocess.PIPE).stdout.decode()
+    return tuple(int(x) for x in out.split()[2].split(".")[:2])
+
+
+@pytest.mark.skipif(_git_version() < (2, 44), reason="git < 2.44 fetches missing objects (no GIT_NO_LAZY_FETCH)")
+def test_blobless_clone_details_and_files(repo, tmp_path, monkeypatch):
+    """A blobless clone: details of a merge work (git 2.53 computed the merge diff under
+    `show -s` and failed), and missing blobs are detected before `--numstat` asks for them
+    (git spends seconds scanning the promisor packs before it fails)."""
+    repo.git("config", "uploadpack.allowFilter", "true")
+    repo.git("checkout", "-q", "-b", "move")
+    repo.git("mv", "a.txt", "moved.txt")
+    repo.commit("rename", {"moved.txt": "one\ntwo\nthree\n"})
+    repo.git("checkout", "-q", "main")
+    rename_merge = repo.merge("move", msg="Merge a rename")
+    path = str(tmp_path / "blobless")
+    url = "file://" + ("/" if os.name == "nt" else "") + str(repo.path).replace("\\", "/")
+    repo.git("clone", "-q", "--filter=blob:none", "--no-checkout", url, path)
+    assert gitdata.is_partial_clone(path) is True
+    assert gitdata.is_partial_clone(str(repo.path)) is False
+
+    d = gitdata.commit_details(path, repo.shas["merge"])
+    assert d["parents"] == [repo.shas["m2"], repo.shas["f2"]]
+    assert gitdata.commit_details(path, rename_merge)["message"] == "Merge a rename"
+    assert {f["path"] for f in gitdata.commit_files(path, rename_merge)["files"]} == {"a.txt", "moved.txt"}
+
+    calls = []
+    real = gitdata.run_git
+    monkeypatch.setattr(gitdata, "run_git", lambda r, args, **kw: calls.append(list(args)) or real(r, args, **kw))
+    res = gitdata.commit_files(path, repo.shas["merge"])
+    assert res["limited"] is True and res["merge"] is True
+    assert res["files"] == [{"added": None, "deleted": None, "path": "b.txt", "status": "A"}]
+    assert not any("--numstat" in a for a in calls)
+
+    repo.git("-C", path, "checkout", "-q", "main")  # fetches the blobs of main's tree from the local "server"
+    res = gitdata.commit_files(path, repo.shas["m2"])
+    assert res["limited"] is False
+    assert res["files"] == [{"added": 1, "deleted": 0, "path": "c.txt"}]
