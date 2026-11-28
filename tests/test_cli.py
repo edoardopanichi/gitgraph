@@ -247,3 +247,43 @@ def test_tab_mode_link_works(repo, tmp_path):
     finally:
         proc.terminate()
         proc.wait(10)
+
+
+def test_no_display_serves_and_prints_the_url(repo, monkeypatch):
+    """Linux over SSH: no browser is started (it would fail, or open on another screen),
+    the URL is printed and the server keeps running like --no-open."""
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    for name in ("DISPLAY", "WAYLAND_DISPLAY", "BROWSER", "GITGRAPH_BROWSER"):
+        monkeypatch.delenv(name, raising=False)
+    if os.name != "nt":
+        assert cli.no_display() is True
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    assert cli.no_display() is False
+    monkeypatch.delenv("WAYLAND_DISPLAY")
+    monkeypatch.setenv("BROWSER", "w3m")  # a browser named by the user is still used
+    assert cli.no_display() is False
+    if os.name == "nt":
+        return
+    env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "BROWSER", "GITGRAPH_BROWSER")}
+    if sys.platform == "darwin":
+        return  # macOS always has its own display
+    proc = subprocess.Popen([sys.executable, "-m", "gitgraph", str(repo.path), "--detach"], env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        assert re.search(r"http://127\.0\.0\.1:\d+/", proc.stdout.readline().decode() + proc.stdout.readline().decode())
+        assert proc.poll() is None  # still serving, in the foreground
+    finally:
+        proc.terminate()
+        _, err = proc.communicate(timeout=10)
+    assert b"no display" in err
+
+
+def test_failed_app_window_and_no_tab_says_so(monkeypatch, tmp_path, capsys):
+    failing = make_program(tmp_path, "broken-browser", "import sys\nsys.exit(3)\n")
+    monkeypatch.setenv("GITGRAPH_BROWSER", str(failing))
+    monkeypatch.setattr(browser.webbrowser, "open", lambda url: False)
+    browser.open_ui("http://x/", "app")
+    deadline = time.time() + 5
+    while "open http://x/ yourself" not in capsys.readouterr().err and time.time() < deadline:
+        time.sleep(0.05)
+    assert time.time() < deadline

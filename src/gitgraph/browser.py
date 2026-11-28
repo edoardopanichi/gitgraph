@@ -206,7 +206,8 @@ def _fallback_if_it_fails(proc: "subprocess.Popen[bytes]", url: str,
     if rc != 0:  # 0 = handed over to an already running instance
         if on_fallback is not None:
             url = on_fallback() or url
-        webbrowser.open(url)
+        if not webbrowser.open(url):
+            sys.stderr.write("gitgraph: the browser failed to start; open %s yourself\n" % url)
 
 
 def open_ui(url: str, mode: str = "app", on_fallback: Optional[Callable[[], Optional[str]]] = None,

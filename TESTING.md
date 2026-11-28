@@ -215,6 +215,52 @@ Other Windows risks:
 
 ## 5. Linux: what to look at first
 
+### Verified on Linux (2026/11/28)
+
+Ubuntu 26.04 (Wayland session), Python 3.14 (system) in a venv and through `pipx install .`,
+git 2.53, Node 26, Google Chrome (.deb) and snap Firefox. Automated suite: 108 passed, none
+skipped (`test_ui.py` ran); `node --test` passed; `pytest -m large` passed: git/git 86,451
+commits / 282 lanes, first rows ~0.4 s, fully loaded ~1.6 s.
+
+Found and fixed:
+
+1. **Blobless clones: commit details failed (500) and every file list took ~4.7 s.** git 2.53
+   still computes a merge's diff under `git show -s`; for a merge that brings in a rename it
+   needs file contents, which a blobless clone does not have. And every request for a missing
+   blob costs git ~4.7 s (on git/git) of scanning the promisor packs before it fails. Now
+   `git log -1` reads commits (never diffs), and in a partial clone the blobs are checked with
+   `cat-file --batch-check` (~5 ms) before `--numstat`: details ~2 ms, files ~10 ms.
+2. **No display (SSH, headless server): nothing opened, the output said "app window", and the
+   server quit after 60 s.** Without `DISPLAY`/`WAYLAND_DISPLAY` (and no `$BROWSER` /
+   `$GITGRAPH_BROWSER`) gitgraph now serves like `--no-open` and says so. If an app window fails
+   and no tab can be opened either, it prints the URL instead of staying silent.
+
+Checked by hand or by script:
+
+- `gitgraph --version` and `git graph --version` from the pipx install.
+- Every repository in `~/Documents/repositories` (13, 1 to 11k commits) in headless Chrome:
+  commit count equal to `git rev-list --branches --remotes --tags HEAD --count`, hover, details,
+  search, keys, Topo order, layout audit clean, no console errors; first rows 0.15-0.6 s.
+- Foreground, app window (Wayland): window process after 0.2 s, graph requested within 1 s;
+  closing the window ends it 4.4 s later (exit 0); Ctrl+C (SIGINT to the process group) ends it
+  at once; the launch file is deleted; no token on any command line; no git left running.
+- `--detach`: prompt back in 0.16 s; survives a hang-up of the launching terminal's session
+  (own session); exits 4.7 s after the window closes.
+- `--tab` through `BROWSER="google-chrome --user-data-dir=... %s"`: the page is served while
+  the `$BROWSER` command blocks; closing the tab ends gitgraph 4.4 s later (bye beacon).
+  Quitting the whole browser sends no bye: the server stays 30 min, as designed for tabs.
+- Snap Firefox (`BROWSER=firefox`, not running): cold start, graph requested after 2.9 s.
+- Live refresh on an 11k-commit / 5.5k-ref repository: commit, branch, checkout, tag reach the
+  page in 1.0-1.5 s; the idle watcher uses ~1.5 % of one core (~1.2 % on git/git).
+- Smoothness in headless Chrome on git/git and llama.cpp: scrolling, sideways scrolling and
+  hovering at 60 fps (p95 <= 20 ms; a random jump across 86k rows costs one frame of up to
+  ~80 ms); search input to frame ~11 ms; theme toggle < 50 ms; Date/Topo or Remotes on git/git
+  ~1.3 s (git log), ~0.3 s on llama.cpp.
+- Screenshots (fonts, emoji, `Ctrl`/`⇧` labels, 540 px) look right with Ubuntu's fonts.
+
+Not done yet on Linux: X11 session, snap Chromium app window, Flatpak browsers, Python 3.8 /
+git 2.25 (old LTS; CI covers the oldest available Python), read-only or NFS home.
+
 - Snap browsers (Ubuntu's Chromium and Firefox) cannot read `~/.cache`: the private launch file is
   skipped for them (`browser._is_snap`); verify a snap Chromium app window and a snap Firefox tab.
 - `xdg-open` vs `$BROWSER` (a `$BROWSER` command makes Python wait until the browser exits; the

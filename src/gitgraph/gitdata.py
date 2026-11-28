@@ -271,7 +271,9 @@ def commit_details(repo: str, sha: str) -> Dict[str, object]:
     if not is_sha(sha):
         raise ValueError("bad commit id")
     fmt = "%x00".join(_DETAIL_FIELDS)
-    out = run_git(repo, ["show", "-s", "--encoding=UTF-8", "--format=" + fmt, sha, "--"], timeout_s=15)
+    # `log -1`, not `show -s`: git 2.53 still computes a merge's diff under `show -s`,
+    # which is slow on big merges and fails in a blobless clone.
+    out = run_git(repo, ["log", "-1", "--encoding=UTF-8", "--format=" + fmt, sha, "--"], timeout_s=15)
     parts = out.decode("utf-8", "replace").split("\0")
     if len(parts) != len(_DETAIL_FIELDS):
         raise GitError("unexpected git show output")
@@ -323,23 +325,22 @@ def commit_files(repo: str, sha: str) -> Dict[str, object]:
     """Files changed by ``sha`` compared to its first parent (or the empty tree)."""
     if not is_sha(sha):
         raise ValueError("bad commit id")
-    parents = run_git(repo, ["show", "-s", "--format=%P", sha, "--"], timeout_s=15).decode().split()
-    base = ["diff-tree", "-r", "-z", "--numstat", "-M", "--no-commit-id"]
-    if parents:
-        args = base + [parents[0], sha]
-    else:
-        args = base + ["--root", sha]
-    limited = False
-    try:
-        files = _parse_numstat_z(run_git(repo, args, timeout_s=60))
-    except GitError:
-        # Line counts need file contents. In a partial (e.g. blobless) clone
-        # they may be missing and are never fetched (GIT_NO_LAZY_FETCH), so
-        # list the changed paths without counts instead.
-        names = ["diff-tree", "-r", "-z", "--name-status", "--no-renames", "--no-commit-id"]
-        names += [parents[0], sha] if parents else ["--root", sha]
+    parents = run_git(repo, ["log", "-1", "--format=%P", sha, "--"], timeout_s=15).decode().split()
+    pair = [parents[0], sha] if parents else ["--root", sha]
+    # Line counts need file contents. In a partial (e.g. blobless) clone they may be
+    # missing and are never fetched (GIT_NO_LAZY_FETCH). Asking git for a missing blob
+    # costs seconds before it fails (it scans the promisor packs), so check first.
+    files = None
+    if not is_partial_clone(repo) or _blobs_present(repo, pair):
+        try:
+            files = _parse_numstat_z(run_git(repo, ["diff-tree", "-r", "-z", "--numstat", "-M",
+                                                    "--no-commit-id"] + pair, timeout_s=60))
+        except GitError:
+            pass  # a blob missing outside a partial clone: list the names instead
+    limited = files is None
+    if files is None:
+        names = ["diff-tree", "-r", "-z", "--name-status", "--no-renames", "--no-commit-id"] + pair
         files = _parse_name_status_z(run_git(repo, names, timeout_s=60))
-        limited = True
     truncated = len(files) > MAX_FILES
     return {
         "files": files[:MAX_FILES],
@@ -348,6 +349,39 @@ def commit_files(repo: str, sha: str) -> Dict[str, object]:
         "merge": len(parents) > 1,
         "limited": limited,
     }
+
+
+_PARTIAL: Dict[str, bool] = {}
+
+
+def is_partial_clone(repo: str) -> bool:
+    """True when ``repo`` is a partial clone (objects may be missing); cached per repo."""
+    if repo not in _PARTIAL:
+        try:
+            out = run_git(repo, ["config", "--get-regexp", r"^(extensions\.partialclone|remote\..*\.promisor)$"])
+            _PARTIAL[repo] = any(line.split(" ", 1)[-1].strip().lower() not in ("", "false")
+                                 for line in out.decode("utf-8", "replace").splitlines())
+        except GitError:  # exit 1: no such keys
+            _PARTIAL[repo] = False
+    return _PARTIAL[repo]
+
+
+def _blobs_present(repo: str, pair: List[str]) -> bool:
+    """Whether every file blob compared by ``diff-tree pair`` is in the local object store."""
+    raw = run_git(repo, ["diff-tree", "-r", "--raw", "--no-renames", "--no-commit-id", "--no-abbrev"] + pair,
+                  timeout_s=60)
+    blobs = set()
+    for line in raw.decode("utf-8", "replace").splitlines():
+        cols = line.split(None, 5)  # ":mode mode sha sha status\tpath"
+        if len(cols) < 5 or not line.startswith(":"):
+            continue
+        for mode, obj in ((cols[0][1:], cols[2]), (cols[1], cols[3])):
+            if mode != "160000" and obj.strip("0"):  # not a submodule, not the null id
+                blobs.add(obj)
+    if not blobs:
+        return True
+    out = run_git(repo, ["cat-file", "--batch-check=%(objectname)"], stdin="".join(b + "\n" for b in blobs).encode())
+    return "missing" not in out.decode("utf-8", "replace")
 
 
 def _parse_name_status_z(data: bytes) -> List[Dict[str, object]]:
