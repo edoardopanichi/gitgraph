@@ -1,8 +1,8 @@
 name: CI
 
-# Linux runs on every push and pull request.
-# Windows and macOS (billed at 2x / 10x on private repos) run only for tags
-# whose commit is on main, e.g. `git tag v1.1.0 && git push origin v1.1.0`.
+# Linux, Windows and macOS run on every push to main and every pull request.
+# The large-repository check (clones git/git) runs only for release tags whose
+# commit is on main, e.g. `git tag v1.1.4 && git push origin v1.1.4`.
 on:
   push:
     branches: [main]
@@ -63,7 +63,7 @@ jobs:
             echo "on_main=true" >> "$GITHUB_OUTPUT"
           else
             echo "on_main=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Tag ${GITHUB_REF_NAME} is not on main: skipping Windows and macOS."
+            echo "::notice::Tag ${GITHUB_REF_NAME} is not on main: skipping the large-repository check."
           fi
 
   large-repo:
@@ -98,8 +98,6 @@ jobs:
 
   windows-macos:
     name: ${{ matrix.os }} / Python ${{ matrix.python }}
-    needs: tag-on-main
-    if: needs.tag-on-main.outputs.on_main == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
