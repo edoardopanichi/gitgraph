@@ -58,8 +58,10 @@ them). The only network access is for author pictures, see below.
 ## Platforms
 
 Windows, Linux and macOS, with Python 3.8+ and git 2.24+. CI runs the whole test suite on all
-three (oldest available Python, 3.9 or 3.10, and 3.13): Linux on every push, Windows and macOS
-when a commit on `main` is tagged, including a UI suite that drives headless Chrome through every feature.
+three (oldest available Python, 3.9 or 3.10, and 3.13) on every push and pull request, including
+a UI suite that drives headless Chrome through every feature, and each release is checked on a
+large real history (git/git). Linux and Windows were also verified by hand (see
+[TESTING.md](TESTING.md)).
 
 | | App window | Notes |
 | --- | --- | --- |
@@ -69,42 +71,54 @@ when a commit on `main` is tagged, including a UI suite that drives headless Chr
 
 ## Install
 
-With [pipx](https://pipx.pypa.io) (recommended for command line tools):
+You need **git** and **Python 3.8 or newer** (`python3 --version`). gitgraph has no other
+dependencies. Install it with [pipx](https://pipx.pypa.io), which puts command line tools in
+their own environment and on your `PATH`:
 
 ```sh
-pipx install git+ssh://git@github.com/edoardopanichi/gitgraph.git
+pipx install git+https://github.com/edoardopanichi/gitgraph.git
+gitgraph --version
 ```
 
-or with pip:
+No pipx yet?
 
-```sh
-pip install git+ssh://git@github.com/edoardopanichi/gitgraph.git
-# from a clone:
-pip install .
-```
+| System | Install pipx |
+| --- | --- |
+| macOS | `brew install pipx && pipx ensurepath` |
+| Ubuntu / Debian | `sudo apt install pipx && pipx ensurepath` |
+| Fedora | `sudo dnf install pipx && pipx ensurepath` |
+| Windows | `py -m pip install --user pipx` then `py -m pipx ensurepath` |
 
-(The repository is private, so the SSH URL is used; an `https://` URL works too with a
-credential helper or token.)
+Open a new terminal after `pipx ensurepath`. (Plain `pip install git+https://...` works too,
+but recent Linux distributions and Homebrew refuse to install into the system Python.)
 
 This installs two commands, `gitgraph` and `git-graph`; git picks up the second one, so
 `git graph` works too.
 
-To update to the latest `main`:
+### Update
 
 ```sh
 pipx upgrade gitgraph
-gitgraph --version
 ```
 
-`pipx upgrade` fetches the repository again but installs it only when the version number
-on `main` is higher than the installed one, so every release bumps `__version__`. To install
-`main` (or a branch, or a local clone) at the same version, reinstall it:
+This installs the newest release from `main`; it does nothing until a new version is out (see
+[CHANGELOG.md](CHANGELOG.md)). A specific release, a branch or a local clone:
 
 ```sh
-pipx install --force git+ssh://git@github.com/edoardopanichi/gitgraph.git
-pipx install --force git+ssh://git@github.com/edoardopanichi/gitgraph.git@<branch>
+pipx install --force git+https://github.com/edoardopanichi/gitgraph.git@v1.1.4
+pipx install --force git+https://github.com/edoardopanichi/gitgraph.git@<branch>
 pipx install --force /path/to/your/clone
 ```
+
+### Uninstall
+
+```sh
+pipx uninstall gitgraph
+```
+
+gitgraph also keeps a cache (author pictures and the app window's browser profile) that you can
+delete: `~/Library/Caches/gitgraph` (macOS), `~/.cache/gitgraph` (Linux),
+`%LOCALAPPDATA%\gitgraph` (Windows).
 
 ## Usage
 
@@ -176,8 +190,25 @@ authors' profile pictures. Nothing to configure:
 - Lookups send commit ids and authors' email addresses to the repository's own host, and a
   token only to that host. Use `--no-avatars` to turn the feature off.
 
-Tip for very large repositories: `git commit-graph write --reachable` (or a recent `git gc`)
-makes the first screen appear much sooner.
+## Troubleshooting
+
+- **`gitgraph: command not found`** (or `git: 'graph' is not a git command`): pipx's folder is not
+  on your `PATH` yet. Run `pipx ensurepath` and open a new terminal.
+- **It opens a browser tab instead of a window**: gitgraph found no Chrome, Edge, Brave,
+  Chromium or Vivaldi. Point it at one with `GITGRAPH_BROWSER=/path/to/browser`, or keep the tab.
+- **Over SSH or on a server without a display**: gitgraph prints the URL and keeps serving. Pick
+  a port and forward it: `gitgraph -p 8765` there, `ssh -L 8765:127.0.0.1:8765 host` here, then
+  open the printed URL locally.
+- **Initials instead of author pictures**: run `GITGRAPH_DEBUG=1 gitgraph` (PowerShell:
+  `$env:GITGRAPH_DEBUG=1; gitgraph`) to see why each lookup failed. Common reasons: the email is
+  not linked to a GitHub/GitLab account, a private repository without a token, or the GitHub
+  rate limit for anonymous lookups. See [Author pictures](#author-pictures).
+- **Changed files listed without `+/-` counts**: the repository is a partial (blobless) clone and
+  the file contents are not on your machine; gitgraph never downloads them.
+- **Slow first screen on a very large repository**: `git commit-graph write --reachable` (or a
+  recent `git gc`) makes it appear much sooner.
+- **Something else**: [open an issue](https://github.com/edoardopanichi/gitgraph/issues) with
+  `gitgraph --version`, `git --version`, your OS and what happened.
 
 ## Build and test
 
@@ -251,3 +282,12 @@ All routes live under `/<token>/`.
 | `api/files?sha=` | files changed against the first parent (`--numstat`, renames detected) |
 | `api/events` | server-sent events: `hello`, then `refs` whenever the refs change |
 | `POST api/bye` | the page is closing (lets the server exit right away) |
+
+## Contributing
+
+Bug reports and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Please report
+security problems privately ([SECURITY.md](SECURITY.md)).
+
+## License
+
+[MIT](LICENSE) © Edoardo Panichi

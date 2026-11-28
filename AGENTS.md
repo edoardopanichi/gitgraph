@@ -27,6 +27,18 @@ git merge --no-ff feature/<name>
 - `python -m pytest -rs` passes with no unexpected skips (`test_ui.py` needs Node.js >= 20
   and a Chromium browser), and `node --test tests/js/*.test.js` passes.
 - After a change to loading, layout, drawing or labels: `pytest -m large -v -s`.
-- Bump `__version__` in `src/gitgraph/__init__.py` for a release: `pipx upgrade` only
-  installs a higher version.
-- Update README.md / TESTING.md when behaviour changes.
+- Update README.md / TESTING.md when behaviour changes, and CHANGELOG.md.
+
+## Releases
+
+Users install from `main` with pipx and `pipx upgrade gitgraph` installs only a higher
+version, so a release is:
+
+1. On the branch: bump `__version__` in `src/gitgraph/__init__.py` and add the version to
+   CHANGELOG.md.
+2. Merge into `main` (`--no-ff`), then tag that commit and push both:
+   `git tag v1.2.3 && git push origin main v1.2.3`. Tags are `vX.Y.Z`; a tag on `main` also
+   runs the large-repository check in CI.
+
+Everything merged into `main` reaches users with the next release, and `main` is what a new
+`pipx install` gets, so merge only finished, tested work.

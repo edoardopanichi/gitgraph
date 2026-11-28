@@ -1,0 +1,40 @@
+# Changelog
+
+Each release bumps `__version__`, which is what lets `pipx upgrade gitgraph` install it, and is
+tagged `vX.Y.Z` on `main`.
+
+## 1.1.4 - first public release
+
+- Linux verified by hand on Ubuntu 26.04 (Wayland), see [TESTING.md](TESTING.md).
+- Partial (blobless) clones: commit details no longer fail on merges with git 2.53, and the
+  changed-files list appears in milliseconds instead of ~5 s on big repositories.
+- Without a display (SSH, headless servers) gitgraph serves and prints the URL instead of
+  trying to open a browser; a browser that fails to start is reported.
+- MIT license, contributing and security notes, README for new users.
+
+## 1.1.3
+
+- GitLab: your own picture is shown even for commits GitLab doesn't know (unpushed work).
+
+## 1.1.2
+
+- GitLab author pictures: ask about the author's newest pushed commit; slow servers and
+  temporary errors are retried instead of cached as "no picture".
+
+## 1.1.1
+
+- Faster launch with a branded loading page; cached "no picture" answers are asked again after
+  a `gh`/`glab` login or an upgrade.
+- GitLab author pictures match any verified email of the author, not only the public one.
+
+## 1.1.0
+
+- Author pictures from GitHub and GitLab, with no setup and bounded network use.
+- Branch and tag labels in their own column, a column header, and gitgraph stays in the
+  terminal you start it from (`--detach` for the old behaviour).
+- Standard large-repository check (git/git, 86k commits).
+
+## 1.0.0
+
+- First version: interactive GitLab-style commit graph for any repository, live refresh,
+  filters, search, keyboard navigation, light and dark theme; Windows, Linux and macOS.

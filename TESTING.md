@@ -128,7 +128,7 @@ Not done yet on Windows: `--tab` and the no-Chromium fallback by hand (covered o
 `test_cli.py` with fake browsers), Brave-only/Edge-only machines, another drive and a real
 network share, `core.autocrlf`/`core.longpaths` in the details panel, the git/git clone.
 
-Originally reported by the user on Windows (fixed on macOS, verified above):
+Originally reported by a user on Windows (fixed on macOS, verified above):
 
 1. **A black console window opened with the app and stayed open.** The default is now to stay in
    the launching terminal (no new process); `--detach` uses `CREATE_NO_WINDOW` instead of
@@ -238,7 +238,7 @@ Found and fixed:
 Checked by hand or by script:
 
 - `gitgraph --version` and `git graph --version` from the pipx install.
-- Every repository in `~/Documents/repositories` (13, 1 to 11k commits) in headless Chrome:
+- Every repository on the test machine (13, 1 to 11k commits) in headless Chrome:
   commit count equal to `git rev-list --branches --remotes --tags HEAD --count`, hover, details,
   search, keys, Topo order, layout audit clean, no console errors; first rows 0.15-0.6 s.
 - Foreground, app window (Wayland): window process after 0.2 s, graph requested within 1 s;
