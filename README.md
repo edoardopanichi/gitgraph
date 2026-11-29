@@ -105,7 +105,7 @@ This installs the newest release from `main`; it does nothing until a new versio
 [CHANGELOG.md](CHANGELOG.md)). A specific release, a branch or a local clone:
 
 ```sh
-pipx install --force git+https://github.com/edoardopanichi/gitgraph.git@v1.1.4
+pipx install --force git+https://github.com/edoardopanichi/gitgraph.git@v1.1.5
 pipx install --force git+https://github.com/edoardopanichi/gitgraph.git@<branch>
 pipx install --force /path/to/your/clone
 ```

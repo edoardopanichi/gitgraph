@@ -3,7 +3,7 @@
 Each release bumps `__version__`, which is what lets `pipx upgrade gitgraph` install it, and is
 tagged `vX.Y.Z` on `main`.
 
-## Unreleased
+## 1.1.5
 
 - Python 3.9: an HTTP error without a body (seen only in tests so far) no longer breaks an
   author-picture lookup.
