@@ -238,7 +238,7 @@ def test_gitlab_tries_the_shown_commit_when_gitlab_does_not_know_the_pushed_one(
     TimeoutError("timed out"),
     urllib.error.HTTPError(GRAPHQL, 502, "bad gateway", {}, None),
     urllib.error.HTTPError(GRAPHQL, 429, "too many", {}, None),
-])
+], ids=["urlerror-timeout", "timeout", "http-502", "http-429"])  # Python 3.9: pytest can't name an HTTPError
 def test_gitlab_graphql_trouble_falls_back_to_the_email_lookup(tmp_path, failure):
     svc, web = service(tmp_path, GITLAB, {
         GRAPHQL: failure,
