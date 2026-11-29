@@ -486,7 +486,7 @@ class AvatarService:
             try:
                 result = self._lookup(email, sha)
             except urllib.error.HTTPError as exc:
-                _debug("%s: HTTP %s from %s" % (email, exc.code, exc.geturl() if hasattr(exc, "geturl") else "?"))
+                _debug("%s: HTTP %s from %s" % (email, exc.code, exc.filename))
                 if exc.code == 404 and self.host["kind"] == "gitlab":
                     result = None  # GitLab: no such user, a real answer
                 else:  # rate limits, private instance...: not an answer

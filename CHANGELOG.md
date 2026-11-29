@@ -3,6 +3,12 @@
 Each release bumps `__version__`, which is what lets `pipx upgrade gitgraph` install it, and is
 tagged `vX.Y.Z` on `main`.
 
+## Unreleased
+
+- Python 3.9: an HTTP error without a body (seen only in tests so far) no longer breaks an
+  author-picture lookup.
+- CI: the no-display test no longer runs its Linux part on macOS.
+
 ## 1.1.4 - first public release
 
 - Linux verified by hand on Ubuntu 26.04 (Wayland), see [TESTING.md](TESTING.md).

@@ -252,6 +252,7 @@ def test_tab_mode_link_works(repo, tmp_path):
 def test_no_display_serves_and_prints_the_url(repo, monkeypatch):
     """Linux over SSH: no browser is started (it would fail, or open on another screen),
     the URL is printed and the server keeps running like --no-open."""
+    real_platform = sys.platform  # cli.sys is sys: the patch below changes sys.platform too
     monkeypatch.setattr(cli.sys, "platform", "linux")
     for name in ("DISPLAY", "WAYLAND_DISPLAY", "BROWSER", "GITGRAPH_BROWSER"):
         monkeypatch.delenv(name, raising=False)
@@ -265,7 +266,7 @@ def test_no_display_serves_and_prints_the_url(repo, monkeypatch):
     if os.name == "nt":
         return
     env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "BROWSER", "GITGRAPH_BROWSER")}
-    if sys.platform == "darwin":
+    if real_platform == "darwin":
         return  # macOS always has its own display
     proc = subprocess.Popen([sys.executable, "-m", "gitgraph", str(repo.path), "--detach"], env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
