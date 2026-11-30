@@ -255,6 +255,12 @@ Checked by hand or by script:
   Quitting the whole browser sends no bye: the server stayed 30 min, as designed for tabs then
   (now 20 s).
 - Snap Firefox (`BROWSER=firefox`, not running): cold start, graph requested after 2.9 s.
+- Default browser (2026/11/30, Chrome 158 .deb, snap Firefox 159): with the default simulated
+  through `XDG_CONFIG_HOME`/`mimeapps.list`, both `google-chrome.desktop` and
+  `firefox_firefox.desktop` open the Chrome app window; it exits 4.3 s after the window closes.
+- `--tab` lifetime: closing the tab ends gitgraph after 4.6 s; killing Chrome or Firefox after
+  20.6-20.7 s. A tab in the background (Chrome, snap Firefox) or a minimized Chrome window kept
+  its connection for 5.5 min: no "server stopped" when coming back.
 - Live refresh on an 11k-commit / 5.5k-ref repository: commit, branch, checkout, tag reach the
   page in 1.0-1.5 s; the idle watcher uses ~1.5 % of one core (~1.2 % on git/git).
 - Smoothness in headless Chrome on git/git and llama.cpp: scrolling, sideways scrolling and

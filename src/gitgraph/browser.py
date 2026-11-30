@@ -49,6 +49,7 @@ _MAC_BUNDLES = {
 _LINUX_DESKTOPS = {
     "google-chrome": ("google-chrome", "google-chrome-stable"),
     "google-chrome-stable": ("google-chrome-stable", "google-chrome"),
+    "com.google.Chrome": ("google-chrome-stable", "google-chrome"),  # alias the .deb also installs
     "chromium": ("chromium", "chromium-browser"),
     "chromium-browser": ("chromium-browser", "chromium"),
     "chromium_chromium": ("chromium", "chromium-browser"),  # snap
