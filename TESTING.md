@@ -88,6 +88,10 @@ one). It is skipped otherwise; check the `-rs` summary so a skip is not mistaken
 - [ ] `gitgraph --tab`: opens in the default browser; works; closing the tab ends it after ~4 s.
 - [ ] No other browser installed (rename Chrome/Edge temporarily or `GITGRAPH_BROWSER=none-x`):
       falls back to a tab.
+- [ ] Default browser: set it to Edge or Brave with Chrome installed: the app window is that
+      browser, not Chrome. Set it to Firefox (or Safari) with Chrome installed: macOS opens a tab
+      in the default browser; Windows and Linux still open the Chrome app window.
+- [ ] `--tab`: quit the whole browser: gitgraph exits ~20 s later.
 - [ ] Hover a dot (tooltip with the full message), click (details with files), search, `?` help,
       theme toggle, Date/Topo, Remotes/Tags, the ref dropdown, resize the window to ~540 px.
 - [ ] Commit / switch branch in another terminal while the window is open: it refreshes by itself.
@@ -248,7 +252,8 @@ Checked by hand or by script:
   (own session); exits 4.7 s after the window closes.
 - `--tab` through `BROWSER="google-chrome --user-data-dir=... %s"`: the page is served while
   the `$BROWSER` command blocks; closing the tab ends gitgraph 4.4 s later (bye beacon).
-  Quitting the whole browser sends no bye: the server stays 30 min, as designed for tabs.
+  Quitting the whole browser sends no bye: the server stayed 30 min, as designed for tabs then
+  (now 20 s).
 - Snap Firefox (`BROWSER=firefox`, not running): cold start, graph requested after 2.9 s.
 - Live refresh on an 11k-commit / 5.5k-ref repository: commit, branch, checkout, tag reach the
   page in 1.0-1.5 s; the idle watcher uses ~1.5 % of one core (~1.2 % on git/git).

@@ -52,7 +52,7 @@ class Lifetime:
     """
 
     def __init__(self, auto_exit: bool = True, startup_timeout_s: float = 60.0, grace_s: float = 4.0,
-                 idle_s: float = 1800.0):
+                 idle_s: float = 20.0):
         self.auto_exit = auto_exit
         self.startup_timeout_s = startup_timeout_s
         self.grace_s = grace_s

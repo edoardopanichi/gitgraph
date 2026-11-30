@@ -52,8 +52,9 @@ them). The only network access is for author pictures, see below.
 - Light and dark theme (follows the system, toggle in the toolbar).
 - **Author pictures** from the repository's GitHub or GitLab host, with no setup (see below);
   coloured initials otherwise.
-- **No dependencies**: just Python ≥ 3.8 and git. Opens a chromeless app window when Chrome,
-  Edge, Brave, Chromium or Vivaldi is installed, otherwise a normal browser tab.
+- **No dependencies**: just Python ≥ 3.8 and git. Opens a chromeless app window in Chrome,
+  Edge, Brave, Chromium or Vivaldi (your default browser if it is one of them); on macOS a
+  default browser such as Safari or Firefox gets a normal tab instead.
 
 ## Platforms
 
@@ -63,9 +64,14 @@ a UI suite that drives headless Chrome through every feature, and each release i
 large real history (git/git). Linux and Windows were also verified by hand (see
 [TESTING.md](TESTING.md)).
 
+When the default browser can open an app window (below), that browser is used. Otherwise, on
+Windows and Linux the first other one installed opens the app window, which gets gitgraph's own
+taskbar icon; on macOS the default browser (Safari, Firefox, ...) gets a tab, which opens at once
+in the running browser (an app window there would still show the browser's Dock icon).
+
 | | App window | Notes |
 | --- | --- | --- |
-| macOS | Chrome, Edge, Brave, Chromium, Vivaldi | otherwise the default browser |
+| macOS | Chrome, Edge, Brave, Chromium, Vivaldi | Safari and others: a tab |
 | Windows | Edge (always present), Chrome, Brave | git calls run without console windows |
 | Linux | google-chrome, chromium, microsoft-edge, brave, vivaldi | snap browsers get the one-time link instead of the private launch file |
 
@@ -144,8 +150,9 @@ PATH                     repository or any folder inside it (default: .)
 `gitgraph` stays in the terminal you start it from while its window is open: closing the window
 or pressing Ctrl+C there ends it. With `--detach` it runs in the background instead (on Windows
 without any console window) and exits a few seconds after the last window closes. In `--tab`
-mode a tab whose connection drops without closing (for example one the browser put to sleep)
-keeps the server around for 30 minutes so the tab still works when you come back.
+mode a tab whose connection drops without closing (for example one the browser put to sleep, or
+a browser that was quit) keeps the server around for 20 seconds; a tab that wakes up later shows
+"gitgraph server stopped" and you run gitgraph again.
 On Linux without a display (an SSH session, a headless server) it opens nothing: it prints the
 URL and serves until Ctrl+C, as with `--no-open` (forward the port with `ssh -L` and `-p`).
 
@@ -153,7 +160,7 @@ Environment variables:
 
 | Variable | Effect |
 | --- | --- |
-| `GITGRAPH_BROWSER` | Browser executable (name or path) to use for the app window. |
+| `GITGRAPH_BROWSER` | Browser executable (name or path) to use for the app window, instead of the default browser. |
 | `GITGRAPH_STARTUP_TIMEOUT` | Seconds the background server waits for a window to connect (default 60). |
 | `GITGRAPH_NO_AVATARS` | Any value: same as `--no-avatars`. |
 | `GITGRAPH_DEBUG` | Any value: print why author pictures could not be found. |
@@ -194,8 +201,10 @@ authors' profile pictures. Nothing to configure:
 
 - **`gitgraph: command not found`** (or `git: 'graph' is not a git command`): pipx's folder is not
   on your `PATH` yet. Run `pipx ensurepath` and open a new terminal.
-- **It opens a browser tab instead of a window**: gitgraph found no Chrome, Edge, Brave,
-  Chromium or Vivaldi. Point it at one with `GITGRAPH_BROWSER=/path/to/browser`, or keep the tab.
+- **It opens a browser tab instead of a window**: on macOS your default browser (e.g. Safari or
+  Firefox) has no app-window mode, or gitgraph found no Chrome, Edge, Brave, Chromium or Vivaldi. For a
+  window anyway, point it at one: `GITGRAPH_BROWSER="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`
+  (or `google-chrome`, `msedge`, ...), or keep the tab.
 - **Over SSH or on a server without a display**: gitgraph prints the URL and keeps serving. Pick
   a port and forward it: `gitgraph -p 8765` there, `ssh -L 8765:127.0.0.1:8765 host` here, then
   open the printed URL locally.

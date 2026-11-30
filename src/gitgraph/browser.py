@@ -1,7 +1,9 @@
-"""Open the UI: a chromeless app window when a Chromium browser exists, else a tab."""
+"""Open the UI in the user's default browser: a chromeless app window when that
+browser is Chromium-based, else a tab."""
 
 from __future__ import annotations
 
+import functools
 import html
 import json
 import os
@@ -13,7 +15,7 @@ import sys
 import threading
 import time
 import webbrowser
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, List, NamedTuple, Optional, Tuple
 
 _MAC_APPS = (
     ("Google Chrome", "Google Chrome"),
@@ -32,7 +34,31 @@ _WIN_PATHS = (
     r"Microsoft\Edge\Application\msedge.exe",
     r"BraveSoftware\Brave-Browser\Application\brave.exe",
     r"Chromium\Application\chrome.exe",
+    r"Vivaldi\Application\vivaldi.exe",
 )
+# macOS bundle id of the default browser -> app in _MAC_APPS
+_MAC_BUNDLES = {
+    "com.google.chrome": "Google Chrome",
+    "org.chromium.chromium": "Chromium",
+    "com.microsoft.edgemac": "Microsoft Edge",
+    "com.brave.browser": "Brave Browser",
+    "com.vivaldi.vivaldi": "Vivaldi",
+    "com.google.chrome.canary": "Google Chrome Canary",
+}
+# Linux desktop id of the default browser (without .desktop) -> binaries to look for
+_LINUX_DESKTOPS = {
+    "google-chrome": ("google-chrome", "google-chrome-stable"),
+    "google-chrome-stable": ("google-chrome-stable", "google-chrome"),
+    "chromium": ("chromium", "chromium-browser"),
+    "chromium-browser": ("chromium-browser", "chromium"),
+    "chromium_chromium": ("chromium", "chromium-browser"),  # snap
+    "microsoft-edge": ("microsoft-edge", "microsoft-edge-stable"),
+    "microsoft-edge-stable": ("microsoft-edge-stable", "microsoft-edge"),
+    "brave-browser": ("brave-browser",),
+    "vivaldi-stable": ("vivaldi", "vivaldi-stable"),
+}
+# Windows: executables that accept --app
+_WIN_CHROMIUM_EXES = ("chrome.exe", "msedge.exe", "brave.exe", "vivaldi.exe")
 
 
 def cache_dir() -> str:
@@ -70,6 +96,120 @@ def find_chromium() -> Optional[str]:
         if path:
             return path
     return None
+
+
+class DefaultBrowser(NamedTuple):
+    name: str  # for messages, e.g. "Safari" or "com.apple.safari"
+    chromium: Optional[str]  # its executable when it can open an app window, else None
+
+
+@functools.lru_cache(maxsize=1)  # asked twice per launch; cannot change meanwhile
+def default_browser() -> Optional[DefaultBrowser]:
+    """The system's default web browser, or None when it cannot be told."""
+    try:
+        if sys.platform == "darwin":
+            return _mac_default()
+        if os.name == "nt":
+            return _windows_default()
+        return _linux_default()
+    except Exception:  # an unexpected settings format must never stop the launch
+        return None
+
+
+def _mac_app_path(app: str) -> Optional[str]:
+    for root in ("/Applications", os.path.expanduser("~/Applications")):
+        path = os.path.join(root, app + ".app", "Contents", "MacOS", app)
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def _mac_default() -> Optional[DefaultBrowser]:
+    import plistlib
+
+    plist = os.path.expanduser(
+        "~/Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist")
+    bundle = "com.apple.safari"  # what macOS uses when no other browser was chosen
+    try:
+        with open(plist, "rb") as fh:
+            handlers = plistlib.load(fh).get("LSHandlers", [])
+    except FileNotFoundError:
+        handlers = []
+    for scheme in ("https", "http"):
+        found = [h.get("LSHandlerRoleAll") for h in handlers if h.get("LSHandlerURLScheme") == scheme]
+        if found and found[0]:
+            bundle = str(found[0]).lower()
+            break
+    if bundle == "com.apple.safari":
+        return DefaultBrowser("Safari", None)
+    app = _MAC_BUNDLES.get(bundle)
+    return DefaultBrowser(app or bundle, _mac_app_path(app) if app else None)
+
+
+def _windows_default() -> Optional[DefaultBrowser]:
+    import shlex
+    import winreg  # type: ignore[import-not-found]
+
+    prog_id = None
+    for scheme in ("https", "http"):
+        key = r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\%s\UserChoice" % scheme
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as k:
+                prog_id = winreg.QueryValueEx(k, "ProgId")[0]
+                break
+        except OSError:
+            continue
+    if not prog_id:
+        return None
+    try:
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, prog_id + r"\shell\open\command") as k:
+            command = winreg.QueryValueEx(k, "")[0]
+    except OSError:
+        return DefaultBrowser(prog_id, None)
+    parts = shlex.split(command, posix=False)
+    exe = parts[0].strip('"') if parts else ""
+    if os.path.basename(exe).lower() in _WIN_CHROMIUM_EXES and os.path.exists(exe):
+        return DefaultBrowser(os.path.basename(exe), exe)
+    return DefaultBrowser(os.path.basename(exe) or prog_id, None)
+
+
+def _linux_default() -> Optional[DefaultBrowser]:
+    try:
+        out = subprocess.run(
+            ["xdg-settings", "get", "default-web-browser"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=3, check=False,
+        ).stdout.decode("utf-8", "replace").strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if not out.endswith(".desktop"):
+        return None
+    desktop = out[: -len(".desktop")]
+    for name in _LINUX_DESKTOPS.get(desktop, ()):
+        path = shutil.which(name)
+        if path:
+            return DefaultBrowser(desktop, path)
+    return DefaultBrowser(desktop, None)
+
+
+def find_app_browser() -> Optional[str]:
+    """Browser for the app window, or None for a tab in the default browser.
+
+    ``$GITGRAPH_BROWSER`` wins, and a Chromium-based default browser is used
+    rather than another installed Chromium. When the default is another browser
+    (Safari, Firefox, ...): on macOS it gets a tab, because there an app window
+    shows the browser's Dock icon anyway and starts a second, slower browser
+    instance; on Windows and Linux an installed Chromium still opens the app
+    window, which gets gitgraph's own taskbar icon.
+    """
+    if os.environ.get("GITGRAPH_BROWSER"):
+        return find_chromium()
+    default = default_browser()
+    if default is not None and default.chromium:
+        return default.chromium
+    if default is not None and sys.platform == "darwin" and default.name not in _MAC_BUNDLES.values():
+        return None  # Safari or another non-Chromium default: a tab in it
+    return find_chromium()
 
 
 # Shown while the browser goes on to the server (a moment, or ~2-3 s while a cold
@@ -152,7 +292,7 @@ def can_use_launch_file(mode: str) -> bool:
     browsers, which cannot read hidden folders in the home directory."""
     if mode != "app":
         return False
-    exe = find_chromium()
+    exe = find_app_browser()
     if not exe:
         return False
     return not (sys.platform.startswith("linux") and _is_snap(exe))
@@ -221,7 +361,7 @@ def open_ui(url: str, mode: str = "app", on_fallback: Optional[Callable[[], Opti
     system opener may start whatever program owns ``.html`` files.
     """
     if mode == "app":
-        exe = find_chromium()
+        exe = find_app_browser()
         if exe:
             kwargs = {}
             if os.name == "nt":

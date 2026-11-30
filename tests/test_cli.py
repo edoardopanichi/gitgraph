@@ -168,10 +168,10 @@ def test_snap_detection(tmp_path, monkeypatch):
     plain.write_bytes(b"\x7fELF" + b"\0" * 20000)
     assert not browser._is_snap(str(plain))
     monkeypatch.setattr(browser.sys, "platform", "linux")
-    monkeypatch.setattr(browser, "find_chromium", lambda: str(wrapper))
+    monkeypatch.setattr(browser, "find_app_browser", lambda: str(wrapper))
     assert not browser.can_use_launch_file("app")
     assert not browser.can_use_launch_file("tab")
-    monkeypatch.setattr(browser, "find_chromium", lambda: str(plain))
+    monkeypatch.setattr(browser, "find_app_browser", lambda: str(plain))
     assert browser.can_use_launch_file("app")
 
 
@@ -191,9 +191,81 @@ def test_find_chromium_override(monkeypatch, tmp_path):
     assert browser.find_chromium() is None
 
 
+def _default(monkeypatch, value):
+    monkeypatch.delenv("GITGRAPH_BROWSER", raising=False)
+    monkeypatch.setattr(browser, "default_browser", lambda: value)
+
+
+def test_app_browser_follows_the_default(monkeypatch, tmp_path):
+    monkeypatch.setattr(browser, "find_chromium", lambda: "/any/chrome")
+    # a Chromium default opens its own app window, not the first Chromium found
+    _default(monkeypatch, browser.DefaultBrowser("Brave Browser", "/apps/brave"))
+    assert browser.find_app_browser() == "/apps/brave"
+    # Safari, Firefox, ...: on macOS a tab in that browser, even with Chrome installed
+    monkeypatch.setattr(browser.sys, "platform", "darwin")
+    _default(monkeypatch, browser.DefaultBrowser("Safari", None))
+    assert browser.find_app_browser() is None
+    assert not browser.can_use_launch_file("app")
+    _default(monkeypatch, browser.DefaultBrowser("org.mozilla.firefox", None))
+    assert browser.find_app_browser() is None
+    # ... elsewhere an installed Chromium still opens the app window (own taskbar icon)
+    for platform in ("linux", "win32"):
+        monkeypatch.setattr(browser.sys, "platform", platform)
+        _default(monkeypatch, browser.DefaultBrowser("firefox", None))
+        assert browser.find_app_browser() == "/any/chrome"
+    monkeypatch.setattr(browser.sys, "platform", "darwin")
+    # a Chromium default not found where we look, or no idea: any Chromium
+    _default(monkeypatch, browser.DefaultBrowser("Google Chrome", None))
+    assert browser.find_app_browser() == "/any/chrome"
+    _default(monkeypatch, None)
+    assert browser.find_app_browser() == "/any/chrome"
+    # $GITGRAPH_BROWSER beats the default
+    exe = tmp_path / "mybrowser"
+    exe.write_text("")
+    monkeypatch.setenv("GITGRAPH_BROWSER", str(exe))
+    monkeypatch.setattr(browser, "find_chromium", lambda: str(exe))
+    assert browser.find_app_browser() == str(exe)
+
+
+def test_mac_default_browser(monkeypatch, tmp_path):
+    import plistlib
+
+    monkeypatch.setattr(browser.os.path, "expanduser", lambda p: str(tmp_path / p.lstrip("~/")))
+    assert browser._mac_default() == ("Safari", None)  # no settings file: Safari
+    plist = tmp_path / "Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist"
+    plist.parent.mkdir(parents=True)
+
+    def choose(bundle):
+        handlers = [{"LSHandlerURLScheme": "mailto", "LSHandlerRoleAll": "com.apple.mail"},
+                    {"LSHandlerURLScheme": "https", "LSHandlerRoleAll": bundle}]
+        plist.write_bytes(plistlib.dumps({"LSHandlers": handlers}, fmt=plistlib.FMT_BINARY))
+
+    choose("org.mozilla.firefox")
+    assert browser._mac_default() == ("org.mozilla.firefox", None)
+    choose("com.apple.Safari")
+    assert browser._mac_default() == ("Safari", None)
+    monkeypatch.setattr(browser, "_mac_app_path", lambda app: "/A/%s" % app)
+    choose("com.microsoft.edgemac")
+    assert browser._mac_default() == ("Microsoft Edge", "/A/Microsoft Edge")
+
+
+def test_linux_default_browser(monkeypatch):
+    class Done:
+        def __init__(self, out):
+            self.stdout = out
+
+    monkeypatch.setattr(browser.shutil, "which", lambda name: "/usr/bin/" + name if name == "chromium" else None)
+    monkeypatch.setattr(browser.subprocess, "run", lambda *a, **k: Done(b"chromium_chromium.desktop\n"))
+    assert browser._linux_default() == ("chromium_chromium", "/usr/bin/chromium")
+    monkeypatch.setattr(browser.subprocess, "run", lambda *a, **k: Done(b"firefox_firefox.desktop\n"))
+    assert browser._linux_default() == ("firefox_firefox", None)
+    monkeypatch.setattr(browser.subprocess, "run", lambda *a, **k: Done(b""))
+    assert browser._linux_default() is None
+
+
 def test_open_ui_falls_back_to_tab(monkeypatch):
     opened = []
-    monkeypatch.setattr(browser, "find_chromium", lambda: None)
+    monkeypatch.setattr(browser, "find_app_browser", lambda: None)
     monkeypatch.setattr(browser.webbrowser, "open", lambda url: opened.append(url) or True)
     assert browser.open_ui("http://x/", "app") == ("tab", "browser tab")
     assert opened == ["http://x/"]
