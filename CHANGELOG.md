@@ -3,7 +3,7 @@
 Each release bumps `__version__`, which is what lets `pipx upgrade gitgraph` install it, and is
 tagged `vX.Y.Z` on `main`.
 
-## Unreleased
+## 1.1.6
 
 - A Chromium-based default browser (Chrome, Edge, Brave, Chromium, Vivaldi) opens the app
   window, instead of the first Chromium browser found. On macOS a default browser without an app
