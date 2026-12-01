@@ -3,6 +3,17 @@
 Each release bumps `__version__`, which is what lets `pipx upgrade gitgraph` install it, and is
 tagged `vX.Y.Z` on `main`.
 
+## Unreleased
+
+- A Chromium-based default browser (Chrome, Edge, Brave, Chromium, Vivaldi) opens the app
+  window, instead of the first Chromium browser found. On macOS a default browser without an app
+  window (Safari, Firefox, ...) now gets a tab, which opens at once in the running browser; on
+  Windows and Linux an installed Chromium still opens the app window, with gitgraph's own taskbar
+  icon. `GITGRAPH_BROWSER` still picks the app window's browser.
+- A tab whose connection drops without saying goodbye (browser quit, tab put to sleep) keeps
+  gitgraph running for 20 seconds instead of 30 minutes.
+- Closing the window or tab ends gitgraph after about 1 second instead of 4.
+
 ## 1.1.5
 
 - Python 3.9: an HTTP error without a body (seen only in tests so far) no longer breaks an
