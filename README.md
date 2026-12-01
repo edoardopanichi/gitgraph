@@ -149,7 +149,7 @@ PATH                     repository or any folder inside it (default: .)
 
 `gitgraph` stays in the terminal you start it from while its window is open: closing the window
 or pressing Ctrl+C there ends it. With `--detach` it runs in the background instead (on Windows
-without any console window) and exits a few seconds after the last window closes. In `--tab`
+without any console window) and exits about a second after the last window closes. In `--tab`
 mode a tab whose connection drops without closing (for example one the browser put to sleep, or
 a browser that was quit) keeps the server around for 20 seconds; a tab that wakes up later shows
 "gitgraph server stopped" and you run gitgraph again.

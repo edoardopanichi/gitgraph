@@ -51,7 +51,7 @@ class Lifetime:
     ``auto_exit=False`` disables all of this (serve until Ctrl+C).
     """
 
-    def __init__(self, auto_exit: bool = True, startup_timeout_s: float = 60.0, grace_s: float = 4.0,
+    def __init__(self, auto_exit: bool = True, startup_timeout_s: float = 60.0, grace_s: float = 1.0,
                  idle_s: float = 20.0):
         self.auto_exit = auto_exit
         self.startup_timeout_s = startup_timeout_s
@@ -322,7 +322,7 @@ class GitGraphServer(ThreadingHTTPServer):
 
         def watchdog() -> None:
             while True:
-                time.sleep(0.5)
+                time.sleep(0.25)
                 if self.lifetime.should_exit():
                     self.shutdown()
                     return

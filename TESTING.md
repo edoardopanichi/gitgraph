@@ -85,13 +85,15 @@ one). It is skipped otherwise; check the `-rs` summary so a skip is not mistaken
       **Ctrl+C in that terminal** ends it, **closing the window** ends it (prompt comes back).
 - [ ] `gitgraph --detach`: the prompt returns at once, **no console window appears**, closing the
       window ends the background process (check the process list).
-- [ ] `gitgraph --tab`: opens in the default browser; works; closing the tab ends it after ~4 s.
+- [ ] `gitgraph --tab`: opens in the default browser; works; closing the tab ends it after ~1 s.
 - [ ] No other browser installed (rename Chrome/Edge temporarily or `GITGRAPH_BROWSER=none-x`):
       falls back to a tab.
 - [ ] Default browser: set it to Edge or Brave with Chrome installed: the app window is that
       browser, not Chrome. Set it to Firefox (or Safari) with Chrome installed: macOS opens a tab
       in the default browser; Windows and Linux still open the Chrome app window.
 - [ ] `--tab`: quit the whole browser: gitgraph exits ~20 s later.
+- [ ] Reload the app window and a tab (Ctrl+R / F5), also on a large repository: the page comes
+      back; gitgraph must not exit during the reload (1 s grace).
 - [ ] Hover a dot (tooltip with the full message), click (details with files), search, `?` help,
       theme toggle, Date/Topo, Remotes/Tags, the ref dropdown, resize the window to ~540 px.
 - [ ] Commit / switch branch in another terminal while the window is open: it refreshes by itself.
