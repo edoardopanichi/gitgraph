@@ -205,7 +205,7 @@ def ui_bench(repo):
         finally:
             srv.shutdown()
             t.join(5)
-    keys = [k for k in runs[0] if isinstance(runs[0][k], (int, float))]
+    keys = [k for k in runs[0] if k.isidentifier() and isinstance(runs[0][k], (int, float))]  # named steps only
     return {k: med(r[k] for r in runs) for k in keys}
 
 

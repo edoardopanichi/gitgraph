@@ -404,6 +404,34 @@
         loadingEl.hidden = true;
         afterChunk();
       }
+      // Lines of plain ASCII are decoded together, every other line on its own. A string
+      // with one non-ASCII character takes two bytes per character, and the fields kept
+      // from a line keep the whole decoded string alive: decoding each read (64 KiB) at
+      // once would hold the history at two bytes per character (+13 MB on git/git).
+      function feed(bytes) {
+        var n = bytes.length, start = 0, p = 0;
+        while (p < n) {
+          var e = bytes.indexOf(10, p);
+          if (e < 0) e = n;
+          var alone = p === 0 && buf !== ''; // the rest of a line begun in the previous read
+          for (var i = p; !alone && i < e; i++) if (bytes[i] > 127) alone = true;
+          if (alone) {
+            if (p > start) feedText(bytes.subarray(start, p));
+            start = Math.min(e + 1, n);
+            feedText(bytes.subarray(p, start));
+          }
+          p = e + 1;
+        }
+        if (start < n) feedText(bytes.subarray(start, n));
+      }
+      function feedText(part) {
+        buf += decoder.decode(part, { stream: true });
+        var nl = buf.lastIndexOf('\n');
+        if (nl < 0) return;
+        var lines = buf.slice(0, nl).split('\n');
+        buf = buf.slice(nl + 1);
+        for (var i = 0; i < lines.length; i++) if (lines[i]) ingestLine(nd, lines[i]);
+      }
       function pump() {
         if (myGen !== gen) return;
         if (swapped && !S.loadAll && nd.n >= EAGER_ROWS && nd.n - lastVisibleRow() > PREFETCH_ROWS) {
@@ -417,13 +445,7 @@
         reader.read().then(function (r) {
           if (myGen !== gen) { reader.cancel().catch(function () {}); return; }
           if (r.done) { finish(); return; }
-          buf += decoder.decode(r.value, { stream: true });
-          var nl = buf.lastIndexOf('\n');
-          if (nl >= 0) {
-            var lines = buf.slice(0, nl).split('\n');
-            buf = buf.slice(nl + 1);
-            for (var i = 0; i < lines.length; i++) if (lines[i]) ingestLine(nd, lines[i]);
-          }
+          feed(r.value);
           if (!swapped && ready()) swap();
           var now = performance.now();
           if (swapped && (now - lastPaint > 60 || nd.n < 400)) { lastPaint = now; afterChunk(); }

@@ -248,6 +248,50 @@ def test_single_branch_filter_and_order(ui_server, demo_repo):
     check_audits(res)
 
 
+SNAPSHOT = ("(function () { var d = __gitgraph.data(); return JSON.stringify([d.n].concat("
+            "[d.shas, d.author, d.email, d.subj].map(function (a) { return a.slice(0, d.n); }))); })()")
+# api/log answers re-cut into reads of the given sizes: lines and UTF-8 characters split across reads
+SPLIT_READS = """(function (sizes) {
+  var f = window.__fetch = window.__fetch || window.fetch;
+  window.fetch = function (u, o) {
+    return f(u, o).then(function (res) {
+      if (String(u).indexOf('api/log') < 0 || !res.ok) return res;
+      var rd = res.body.getReader(), k = 0;
+      return new Response(new ReadableStream({ pull: function (c) {
+        return rd.read().then(function (r) {
+          if (r.done) { c.close(); return; }
+          for (var p = 0; p < r.value.length;) { var s = sizes[k++ % sizes.length]; c.enqueue(r.value.subarray(p, p + s)); p += s; }
+        });
+      } }), { status: res.status, headers: res.headers });
+    });
+  };
+  return 1;
+})(SIZES)"""
+
+
+def test_history_split_into_tiny_reads_decodes_the_same(ui_server):
+    """Non-ASCII lines are decoded apart from ASCII ones; any read boundary must give the same data."""
+    steps = [{"until": LOADED, "timeout": 60000}, {"eval": SNAPSHOT, "name": "whole"}]
+    for name, sizes in (("bytes", [1]), ("mixed", [1, 2, 3, 5, 7, 64])):  # 1: every character split
+        steps += [
+            {"eval": SPLIT_READS.replace("SIZES", json.dumps(sizes))},
+            {"eval": "document.querySelector('[data-order=topo]').click(); 1"}, {"wait": 300},
+            {"until": LOADED + " && __gitgraph.data().done", "timeout": 30000},
+            {"eval": "document.querySelector('[data-order=date]').click(); 1"}, {"wait": 300},
+            {"until": LOADED + " && __gitgraph.data().done", "timeout": 30000},
+            {"eval": SNAPSHOT, "name": name},
+            {"eval": "String(__gitgraph.data().error || '')", "name": name + "Error"},
+        ]
+    res = run_plan(ui_server, {"width": 1100, "height": 760, "steps": steps})
+    whole = json.loads(res["whole"])
+    assert whole[0] > 10
+    assert any(ord(ch) > 0xFFFF for s in whole[4] for ch in s)  # the emoji subject: 4 UTF-8 bytes
+    assert any(ord(ch) > 127 for s in whole[2] for ch in s)  # Zoë Ångström-Øvergård
+    for name in ("bytes", "mixed"):
+        assert res[name] == res["whole"], name
+        assert res[name + "Error"] == "", name
+
+
 def test_launch_link_long_message_and_label_filters(ui_server, demo_repo):
     """The CLI's one-time link opens the graph; long messages say they continue;
     the Tags toggle hides tag labels and their search hits."""
