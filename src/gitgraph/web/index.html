@@ -18,9 +18,19 @@
     </div>
   </div>
   <div class="controls">
-    <label class="select" title="Which refs to draw">
-      <select id="scope" aria-label="Refs to show"></select>
-    </label>
+    <div class="picker" id="picker">
+      <button type="button" id="scope" class="picker-btn" aria-haspopup="listbox" aria-expanded="false" aria-controls="scope-pop"
+        title="Which refs to draw (b)"><span id="scope-label" class="picker-label">All branches &amp; tags</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+      <div id="scope-pop" class="picker-pop" hidden>
+        <div class="picker-find">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="scope-find" type="search" placeholder="Find a branch or tag…" autocomplete="off" spellcheck="false"
+            role="combobox" aria-expanded="true" aria-controls="scope-list" aria-autocomplete="list" aria-label="Find a branch or tag">
+        </div>
+        <div id="scope-quick" class="picker-quick" role="group" aria-label="Show in graph" hidden></div>
+        <div id="scope-list" class="picker-list" role="listbox" aria-label="Refs to show"></div>
+      </div>
+    </div>
     <div class="segmented" role="group" aria-label="Commit order">
       <button type="button" data-order="date" title="Order by commit date (like GitLab)">Date</button>
       <button type="button" data-order="topo" title="Topological order (fewer crossings)">Topo</button>
@@ -93,6 +103,7 @@
       <dt><kbd>h</kbd></dt><dd>Jump to HEAD</dd>
       <dt><kbd>y</kbd></dt><dd>Copy the commit SHA</dd>
       <dt><kbd>/</kbd> or <kbd class="mod-f">Ctrl+F</kbd></dt><dd>Search (<kbd>Enter</kbd> next, <kbd>⇧Enter</kbd> previous)</dd>
+      <dt><kbd>b</kbd></dt><dd>Choose the branches to show (type to find one)</dd>
       <dt><kbd>r</kbd></dt><dd>Reload from the repository</dd>
       <dt><kbd>Esc</kbd></dt><dd>Close panels, clear search</dd>
     </dl>

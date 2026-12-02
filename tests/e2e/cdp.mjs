@@ -5,7 +5,7 @@
 //   {"eval": "js", "name": "key"}   evaluate, store the value in results[name]
 //   {"wait": ms}
 //   {"move": [x, y]} / {"click": [x, y]} / {"moveEval": "js -> [x,y] JSON"} / {"clickEval": ...}
-//   {"key": "ArrowDown"} / {"type": "text"} / {"wheel": [x, y, dx, dy]}
+//   {"key": "ArrowDown"} / {"type": "text"} / {"wheel": [x, y, dx, dy]} / {"resize": [w, h]}
 //   {"shot": "name", "settle": ms}  save <screenshot-dir>/<name>.png
 // Top-level keys: width, height, dpr, dark.
 import { spawn } from 'node:child_process';
@@ -97,6 +97,7 @@ try {
       const xy = JSON.parse(await evaluate(s[kind]));
       if (kind === 'moveEval') s.move = xy; else s.click = xy;
     }
+    if (s.resize) await send('Emulation.setDeviceMetricsOverride', { width: s.resize[0], height: s.resize[1], deviceScaleFactor: plan.dpr || 1, mobile: false });
     if (s.move) await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: s.move[0], y: s.move[1] });
     if (s.click) {
       await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: s.click[0], y: s.click[1] });

@@ -19,7 +19,7 @@ import socketserver
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, gitdata
@@ -157,10 +157,17 @@ class RepoWatcher(threading.Thread):
         With no page connected the poller is idle and its value may be old;
         refreshing it then cannot hide a change from anybody.
         """
+        return self.current_state()[0]
+
+    def current_state(self) -> Tuple[str, Optional[Dict[str, Optional[str]]]]:
+        """``(signature, head)`` as :meth:`current`; ``head`` is the HEAD read together
+        with a freshly taken signature, or None when the poller's value was used."""
         sig = self.signature
         if sig is None or self.lifetime.clients <= 0:
-            sig = self.signature = gitdata.repo_signature(self.repo)
-        return sig
+            sig, head = gitdata.repo_state(self.repo)
+            self.signature = sig
+            return sig, head
+        return sig, None
 
     def run(self) -> None:
         while not self._stop_event.wait(self.interval_s):
@@ -211,6 +218,7 @@ class GitGraphServer(ThreadingHTTPServer):
         self._launch_lock = threading.Lock()
         self.launch_file: Optional[str] = None  # private redirect page handed to the browser
         self._first_meta: Optional[Tuple[float, Dict[str, object]]] = None
+        self._known_refs: FrozenSet[str] = frozenset()  # full ref names from the last list_refs
         self._first_meta_done = threading.Event()
         self._warming = False
 
@@ -237,18 +245,31 @@ class GitGraphServer(ThreadingHTTPServer):
     def meta(self) -> Dict[str, object]:
         """What ``api/meta`` returns. The signature is taken first: a change after
         it is then announced to the page, never missed."""
-        signature = self.watcher.current()
-        refs = gitdata.list_refs(self.repo)
+        signature, head = self.watcher.current_state()
+        refs = self.list_refs()
         return {
             "version": __version__,
             "repo": _repo_name(self.repo),
             "path": self.repo,
-            "head": gitdata.head_info(self.repo),
+            "head": head if head is not None else gitdata.head_info(self.repo),
             "refs": [r.to_json() for r in refs],
             "defaults": self.defaults,
             "signature": signature,
             "avatars": self.avatar_service() is not None,
         }
+
+    def list_refs(self) -> List[gitdata.Ref]:
+        """``gitdata.list_refs``, remembering the names for validating ``api/log?ref=``."""
+        refs = gitdata.list_refs(self.repo)
+        self._known_refs = frozenset(r.full for r in refs)
+        return refs
+
+    def known_refs(self, wanted: List[str]) -> bool:
+        """Whether every name in ``wanted`` is a drawn ref (asks git again on a miss)."""
+        if all(r in self._known_refs for r in wanted):
+            return True
+        self.list_refs()
+        return all(r in self._known_refs for r in wanted)
 
     def warm_up(self) -> None:
         """Prepare the first page's ``api/meta`` while the browser starts (seconds on
@@ -529,22 +550,21 @@ class Handler(BaseHTTPRequestHandler):
         scope = (q.get("scope") or [srv.defaults["scope"]])[-1]
         wanted = q.get("ref") or []
         if scope == "refs":
-            known = {r.full for r in gitdata.list_refs(srv.repo)}
-            bad = [r for r in wanted if r not in known]
-            if bad or not wanted:
+            # names the page got from api/meta: checked against git's own list (cached)
+            if not wanted or not srv.known_refs(wanted):
+                bad = [r for r in wanted if r not in srv._known_refs]
                 raise ValueError("unknown ref: %s" % (bad[0] if bad else "(none)"))
         try:
             max_count = int((q.get("max") or [str(srv.defaults["maxCount"])])[-1])
         except ValueError:
             raise ValueError("bad max") from None
-        has_head = gitdata.head_info(srv.repo)["sha"] is not None
+        # no need to ask whether HEAD exists: log_args passes --ignore-missing
         args = gitdata.log_args(
             order=order,
             scope=scope,
             refs=wanted,
             remotes=_flag(q, "remotes", bool(srv.defaults["remotes"])),
             tags=_flag(q, "tags", bool(srv.defaults["tags"])),
-            has_head=has_head,
             max_count=max(0, max_count),
         )
         if not args:

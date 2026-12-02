@@ -184,6 +184,21 @@ def test_every_feature_renders_cleanly(ui_server, demo_repo, width, height, them
         {"eval": "document.activeElement && document.activeElement.className", "name": "helpFocus"},
         audit("help"), shot(tag + "-5-help"),
         {"key": "Escape"}, {"wait": 200},
+        # branch picker: "b" opens it with the cursor in its search box
+        {"key": "b"}, {"wait": 200},
+        {"eval": "!document.getElementById('scope-pop').hidden && document.activeElement.id", "name": "pickerFocus"},
+        {"eval": "Array.prototype.map.call(document.querySelectorAll('.pick-pill'), function (b) { return b.textContent; }).join(',')",
+         "name": "quick"},
+        audit("picker"), shot(tag + "-6-picker"),
+        {"type": "port"}, {"wait": 200},
+        {"eval": "Array.prototype.map.call(document.querySelectorAll('.pick-item'), function (b) { return b.textContent; }).join(',')",
+         "name": "pickerFound"},
+        audit("picker-search"), shot(tag + "-7-picker-search"),
+        {"key": "Escape"}, {"wait": 100},
+        {"eval": "document.getElementById('scope-find').value + '|' + document.getElementById('scope-pop').hidden", "name": "afterEsc1"},
+        {"key": "Escape"}, {"wait": 100},
+        {"eval": "document.getElementById('scope-pop').hidden && document.activeElement.id", "name": "afterEsc2"},
+        {"eval": "document.getElementById('viewport').focus(); 1"},
         # theme switch
         {"eval": "document.getElementById('theme').click(); document.documentElement.getAttribute('data-theme')",
          "name": "themeAfterToggle"},
@@ -202,15 +217,21 @@ def test_every_feature_renders_cleanly(ui_server, demo_repo, width, height, them
     assert res["helpShown"] is True
     assert res["helpFocus"] == "help-card"
     assert res["themeAfterToggle"] == ("dark" if theme == "light" else "light")
+    assert res["pickerFocus"] == "scope-find"
+    assert res["quick"] == "main,development"  # only the common names that exist
+    assert res["pickerFound"] == "feature/port-sides"
+    assert res["afterEsc1"] == "|false"  # the first Escape clears the search
+    assert res["afterEsc2"] == "scope"  # the second closes the list
     check_audits(res)
 
 
 def test_single_branch_filter_and_order(ui_server, demo_repo):
     plan = {"width": 1280, "height": 800, "steps": [
         {"until": LOADED, "timeout": 60000},
-        {"eval": "var s = document.getElementById('scope'); s.value = 'ref:refs/heads/feature/port-sides';"
-                 " s.dispatchEvent(new Event('change')); 1"},
+        {"eval": "document.getElementById('scope').click(); 1"}, {"wait": 100},
+        {"type": "port-sides"}, {"wait": 100}, {"key": "Enter"},
         {"wait": 300},
+        {"eval": "document.getElementById('scope-label').textContent", "name": "label"},
         {"until": LOADED, "timeout": 30000},
         {"eval": "__gitgraph.data().n", "name": "n"},
         audit("branch-filter"), shot("filter-single-branch"),
@@ -222,6 +243,7 @@ def test_single_branch_filter_and_order(ui_server, demo_repo):
     ]}
     res = run_plan(ui_server, plan)
     assert res["n"] == int(demo_repo.git("rev-list", "--count", "feature/port-sides"))
+    assert res["label"] == "feature/port-sides"
     assert res["topo"] == "true"
     check_audits(res)
 
@@ -290,4 +312,92 @@ def test_profile_pictures_replace_initials(demo_repo):
         t.join(5)
     assert res["pictures"] > 0 and res["initials"] > 0  # alice has a picture, the others keep initials
     assert res["loaded"] is True
+    check_audits(res)
+
+
+@pytest.fixture(scope="module")
+def long_server(tmp_path_factory):
+    """600 commits on two branches (made with fast-import: one git call)."""
+    from conftest import _init
+
+    r = _init(tmp_path_factory.mktemp("long"), "long")
+    lines = []
+    for i in range(600):  # main: 597 commits in a row; side: 3 commits off the 6th
+        branch, parent = ("side", 6 if i == 597 else i) if i >= 597 else ("main", i)
+        lines += ["commit refs/heads/%s" % branch, "mark :%d" % (i + 1),
+                  "committer A <a@example.com> %d +0000" % (1700000000 + i * 60),
+                  "data %d" % len("commit %d" % i), "commit %d" % i]
+        if i:
+            lines.append("from :%d" % parent)
+        lines.append("")
+    subprocess.run(["git", "-C", str(r.path), "fast-import", "--quiet"], input="\n".join(lines).encode(),
+                   check=True, env=r.env)
+    r.git("checkout", "-q", "-f", "main")
+    srv = GitGraphServer(str(r.path), auto_exit=False, avatars=False)
+    t = threading.Thread(target=srv.run, daemon=True)
+    t.start()
+    yield srv
+    srv.shutdown()
+    t.join(5)
+
+
+# every shown row: right commit, right place; returns the problems
+ROWS_OK = """(function () {
+  var g = __gitgraph, D = g.data(), S = g.state, bad = [];
+  document.querySelectorAll('.rows .row').forEach(function (el) {
+    if (el.style.display === 'none') return;
+    var r = +el.dataset.row;
+    if (el.querySelector('.sha').textContent !== D.shas[r].slice(0, 7)) bad.push('sha ' + r);
+    var want = 'translateY(' + (r * 28 - S.top) + 'px)';
+    if (el.style.transform !== want) bad.push('pos ' + r + ' ' + el.style.transform + ' != ' + want);
+  });
+  var shown = Array.prototype.filter.call(document.querySelectorAll('.rows .row'), function (el) { return el.style.display !== 'none'; })
+    .map(function (el) { return +el.dataset.row; }).sort(function (a, b) { return a - b; });
+  for (var i = 1; i < shown.length; i++) if (shown[i] !== shown[i - 1] + 1) bad.push('gap at ' + shown[i]);
+  if (shown[0] !== S.first) bad.push('first ' + shown[0] + ' != ' + S.first);
+  return JSON.stringify(bad);
+})()"""
+
+# rows whose content is rebuilt by a one-row scroll
+REBUILT = """(function () {
+  var g = __gitgraph, v = document.getElementById('viewport'), changed = new Set();
+  g.render();
+  var mo = new MutationObserver(function (ms) { ms.forEach(function (m) {
+    var el = m.target.closest ? m.target.closest('.row') : null; if (el && m.type === 'childList') changed.add(el); }); });
+  mo.observe(document.getElementById('rows'), { childList: true, subtree: true });
+  v.scrollTop += 28; g.render();
+  return new Promise(function (res) { setTimeout(function () { mo.disconnect(); res(changed.size); }, 0); });
+})()"""
+
+
+def test_rows_are_reused_while_scrolling(long_server):
+    """Scrolling rebuilds only the rows that come into view, and every row stays correct."""
+    scroll = "(function (px) { var v = document.getElementById('viewport'); v.scrollTop += px; __gitgraph.render(); return 1; })"
+    plan = {"width": 1100, "height": 600, "steps": [
+        {"until": LOADED, "timeout": 60000},
+        {"eval": "__gitgraph.data().n", "name": "n"},
+        {"eval": REBUILT, "name": "rebuiltOneRow"},
+        {"eval": scroll + "(45)"}, {"eval": ROWS_OK, "name": "ok:45"},
+        {"eval": scroll + "(1000)"}, {"eval": ROWS_OK, "name": "ok:1000"},
+        {"eval": scroll + "(-333)"}, {"eval": ROWS_OK, "name": "ok:-333"},
+        {"eval": scroll + "(7)"}, {"eval": ROWS_OK, "name": "ok:7"},
+        {"eval": "__gitgraph.select(500, {center: true}); __gitgraph.render(); 1"}, {"eval": ROWS_OK, "name": "ok:jump"},
+        {"resize": [700, 900]}, {"wait": 300}, {"eval": ROWS_OK, "name": "ok:resize"},
+        {"eval": scroll + "(-28)"}, {"eval": ROWS_OK, "name": "ok:after-resize"},
+        {"eval": REBUILT, "name": "rebuiltAfterResize"},
+        # a scope with fewer commits than the window shows: the other rows are hidden
+        {"eval": "__gitgraph.openPicker(); var f = document.getElementById('scope-find'); f.value = 'side';"
+                 " f.dispatchEvent(new Event('input')); 1"},
+        {"key": "Enter"}, {"wait": 300}, {"until": LOADED, "timeout": 30000},
+        {"eval": "__gitgraph.data().n", "name": "sideN"},
+        {"eval": ROWS_OK, "name": "ok:short-scope"},
+        audit("short-scope"),
+    ]}
+    res = run_plan(long_server, plan)
+    assert res["n"] == 600
+    assert res["rebuiltOneRow"] <= 2 and res["rebuiltAfterResize"] <= 2, res
+    assert res["sideN"] == 9  # 3 own commits + the 6 they branch from
+    for k, v in res.items():
+        if k.startswith("ok:"):
+            assert json.loads(v) == [], (k, v)
     check_audits(res)
