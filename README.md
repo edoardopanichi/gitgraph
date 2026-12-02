@@ -38,17 +38,20 @@ them). The only network access is for author pictures, see below.
   children (clickable), changed files with `+/-` counts.
 - **Fast on big histories**: `git log` is streamed into the page, the layout is incremental and
   only the visible rows are drawn. git/git (86k commits, 282 lanes) shows its first screen
-  right away and is fully laid out in about 2.5 s, most of it spent inside `git log` itself.
+  right away and is fully laid out in about 1.4 s, most of it spent inside `git log` itself.
   Beyond 200k commits the rest loads as you scroll.
 - **Live**: commit, fetch or switch branches in a terminal and the graph refreshes by itself,
   keeping your position.
 - **Filters**: all branches and tags, local branches only, the current branch, or any single
-  branch, remote branch or tag. Toggle remotes and tags. Date order (like GitLab) or topological
+  branch, remote branch or tag, picked from a list you can search (`b`, then type part of the
+  name). `main`, `master`, `development` and `dev`, when the repository has them, sit on top as
+  "Show in graph" buttons. Toggle remotes and tags. Date order (like GitLab) or topological
   order (fewer crossings).
 - **Search** commit subjects, authors, e-mails, SHA prefixes and ref names; `Enter` /
   `Shift+Enter` to jump between matches.
 - **Keyboard**: `↑ ↓` / `j k` move, `Enter` details, `p` / `c` parent / child, `h` HEAD,
-  `y` copy SHA, `/` search, `← →` scroll the graph sideways, `?` all shortcuts.
+  `y` copy SHA, `/` search, `b` choose the branches to show, `← →` scroll the graph sideways,
+  `?` all shortcuts.
 - Light and dark theme (follows the system, toggle in the toolbar).
 - **Author pictures** from the repository's GitHub or GitLab host, with no setup (see below);
   coloured initials otherwise.
@@ -238,6 +241,8 @@ node --test tests/js/*.test.js   # JavaScript layout tests only
   and runs a layout audit (`tests/e2e/audit.js`) after each step: text cut off without an
   ellipsis, controls overlapping, rows not centred, popups outside the window. Set
   `GITGRAPH_SHOTS=<dir>` to keep the screenshots; CI uploads them as artifacts.
+- `tests/bench.py`: times every phase (start, api/meta, api/log, watcher poll, page load,
+  scroll, search, reload) and counts git processes, for before/after comparisons.
 
 See [TESTING.md](TESTING.md) for how gitgraph is tested and what to check on each OS.
 

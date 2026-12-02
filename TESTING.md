@@ -25,6 +25,7 @@ GITGRAPH_SHOTS=/tmp/shots .venv/bin/python -m pytest tests/test_ui.py   # keep U
 | `tests/js/layout.test.js` | lane layout invariants on hundreds of random histories, query correctness, speed |
 | `tests/test_ui.py` | real headless Chrome: every feature at 5 window sizes and both themes + layout audit |
 | `tests/test_large_repo.py` | **standard large-repo check** (opt-in, `pytest -m large`): clones git/git and drives every feature on 86k commits, with timings and the audit |
+| `tests/bench.py` | not a test: times every phase and counts git processes, to compare two checkouts (see section 6) |
 
 Run the large-repository check before every release and after any change to loading, layout,
 drawing or labels (CI runs it on tags):
@@ -34,11 +35,14 @@ pytest -m large -v -s                                   # clones git/git to a te
 GITGRAPH_LARGE_REPO=/path/to/git pytest -m large -v -s  # reuse a clone you keep
 ```
 
-It prints the timings (reference on a 2024 laptop: first rows ~0.6 s, fully loaded ~2.7 s for
-86,446 commits / 282 lanes) - compare them on each OS.
+It prints the timings (reference on a 2024 laptop: first rows ~0.4 s, fully loaded ~1.5 s for
+86,479 commits / 282 lanes) - compare them on each OS.
 
 `test_ui.py` needs Node.js >= 20 and a Chromium browser (`GITGRAPH_TEST_CHROME=<path>` to choose
 one). It is skipped otherwise; check the `-rs` summary so a skip is not mistaken for a pass.
+Without `GITGRAPH_TEST_CHROME` it takes the browser gitgraph itself would use, so a
+`GITGRAPH_BROWSER` exported in your shell (for example a fake one, to keep windows from opening)
+makes every UI test fail with "chrome did not start": unset it, the tests set their own.
 
 ## 2. Techniques that found real bugs (reuse them)
 
@@ -76,6 +80,10 @@ one). It is skipped otherwise; check the `-rs` summary so a skip is not mistaken
   `BROWSER` (tab mode, Python's `webbrowser`) to a fake program (`tests/conftest.py:make_program`).
 - Don't `git stash` in this repo while testing (it emptied the index once; `git reset` fixed it).
 - No fixed sleeps for readiness: poll for a condition (`"until"` steps in `cdp.mjs`).
+- Resize the window inside a plan with a `{"resize": [w, h]}` step (`cdp.mjs`): layout bugs that
+  only show after a resize (row pool, picker position) need it.
+- Speed work: count git processes, not just milliseconds (`test_server.py::test_git_process_counts`);
+  each one costs ~15 ms on macOS and Linux and ~60 ms on Windows.
 
 ## 3. Manual checklist (do these by hand on each OS)
 
@@ -95,7 +103,8 @@ one). It is skipped otherwise; check the `-rs` summary so a skip is not mistaken
 - [ ] Reload the app window and a tab (Ctrl+R / F5), also on a large repository: the page comes
       back; gitgraph must not exit during the reload (1 s grace).
 - [ ] Hover a dot (tooltip with the full message), click (details with files), search, `?` help,
-      theme toggle, Date/Topo, Remotes/Tags, the ref dropdown, resize the window to ~540 px.
+      theme toggle, Date/Topo, Remotes/Tags, the branch picker (`b`, type, Enter; the "Show in
+      graph" buttons), resize the window to ~540 px.
 - [ ] Commit / switch branch in another terminal while the window is open: it refreshes by itself.
 - [ ] Author pictures on a GitHub repo and, if available, a GitLab one (see section 5).
 - [ ] The secret token is not in any process command line (section 4 has the commands).
@@ -292,10 +301,19 @@ git 2.25 (old LTS; CI covers the oldest available Python), read-only or NFS home
 
 | Case | Result |
 | --- | --- |
-| git/git, 86k commits, 282 lanes | first rows immediately, full load ~2.4 s (git log ~1.1 s) |
+| git/git, 86k commits, 282 lanes | first rows ~0.3 s, full load ~1.4 s (git log alone ~1.0 s) |
 | Layout of 200k synthetic commits with 21k open branches | ~0.43 s |
 | 50k branch tips on one commit | 0.7 MiB of checkpoints, 0.1 s |
 | `gitgraph` command until the window is requested | ~0.3 s |
 
 Compare against these on the other systems; a large gap points at the platform (process
 spawning on Windows is much slower, for instance).
+
+To compare two versions phase by phase (start, api/meta, api/log, refresh poll, page load,
+scroll, search, reload, git process counts), run the same script against both trees:
+
+```sh
+git worktree add /tmp/gg-main main
+python tests/bench.py /tmp/gg-main /path/to/git . --runs 5 --out before.json
+python tests/bench.py .            /path/to/git . --runs 5 --out after.json
+```

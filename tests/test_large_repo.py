@@ -101,11 +101,18 @@ def test_large_history_every_feature(big_server, big_repo, theme):
         {"eval": "document.getElementById('search-count').textContent", "name": "search"},
         audit("search"), shot("large-%s-4-search" % theme),
         {"key": "Escape"}, {"wait": 200},
-        # one tag only: the scope dropdown with ~1000 entries
-        {"eval": "var s = document.getElementById('scope'); var o = Array.prototype.find.call(s.options,"
-                 " function (x) { return x.value === 'ref:refs/tags/v2.40.0'; });"
-                 " if (o) { s.value = o.value; s.dispatchEvent(new Event('change')); } !!o", "name": "tagScope"},
+        # one tag only: the branch picker with ~1000 entries, searched
+        {"eval": "__gitgraph.openPicker(); 1"}, {"wait": 200},
+        audit("picker"), shot("large-%s-5-picker" % theme),
+        {"type": "v2.40.0"}, {"wait": 300},
+        {"eval": "Array.prototype.some.call(document.querySelectorAll('.pick-item .pick-name'),"
+                 " function (x) { return x.textContent === 'v2.40.0'; })", "name": "tagScope"},
+        {"clickEval": "(function () { var it = Array.prototype.find.call(document.querySelectorAll('.pick-item'),"
+                      " function (x) { return x.querySelector('.pick-name').textContent === 'v2.40.0'; });"
+                      " var r = (it || document.body).getBoundingClientRect();"
+                      " return JSON.stringify(it ? [r.left + 20, r.top + r.height / 2] : [5, 5]); })()"},
         {"wait": 400},
+        {"eval": "document.getElementById('scope-label').textContent", "name": "tagLabel"},
         {"until": DONE, "timeout": 60000},
         {"eval": "__gitgraph.data().n", "name": "tagN"},
         audit("tag-scope"), shot("large-%s-5-tag-scope" % theme),
@@ -125,6 +132,7 @@ def test_large_history_every_feature(big_server, big_repo, theme):
     found, _, rest = res["search"].partition("/")
     assert int(rest.split()[0].replace(",", "").replace(".", "")) > 100, res["search"]
     if res["tagScope"]:
+        assert res["tagLabel"] == "v2.40.0"
         assert 50000 < res["tagN"] < total
     check_audits(res)
 

@@ -3,6 +3,23 @@
 Each release bumps `__version__`, which is what lets `pipx upgrade gitgraph` install it, and is
 tagged `vX.Y.Z` on `main`.
 
+## 1.2.0
+
+- **Branch picker**: the branch filter is a list you can search. Press `b` (or click it) and
+  type part of a branch, remote branch or tag name; arrows and Enter pick one. `main`, `master`,
+  `development` and `dev`, when they exist, sit on top as "Show in graph" buttons, which draw only
+  that branch and its history (nothing is checked out).
+- **Faster on macOS**: git/git (86k commits) is fully loaded in ~1.4 s instead of ~2.8 s, and a
+  reload too. git used to flush its output after every commit; the page now gets it in large
+  pieces.
+- **Fewer git processes** everywhere: the history request starts 1 instead of 3 to 5, the
+  refresh check every 1.5 s 2 instead of 4, the repository info 2 to 4 instead of 3 to 8, and
+  the `gitgraph` command 1 instead of 2 to find the repository. This matters most on Windows,
+  where starting git is slow.
+- Scrolling rebuilds only the rows that come into view (git/git: ~1 ms per frame instead of ~7),
+  and search lower-cases each commit once (2x faster on big histories).
+- `tests/bench.py` times every phase and counts git processes, to compare two versions.
+
 ## 1.1.6
 
 - A Chromium-based default browser (Chrome, Edge, Brave, Chromium, Vivaldi) opens the app

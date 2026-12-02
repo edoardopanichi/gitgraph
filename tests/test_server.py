@@ -7,6 +7,7 @@ import time
 
 import pytest
 
+from gitgraph import gitdata
 from gitgraph.server import GitGraphServer, Lifetime
 
 
@@ -298,3 +299,68 @@ def test_server_exits_when_no_window(repo):
     t.start()
     t.join(5)
     assert not t.is_alive()
+
+
+def test_log_ref_scope_sees_new_and_deleted_refs(server, repo):
+    get_json(server, "api/meta")  # fills the server's list of known refs
+    repo.git("branch", "brand-new", repo.shas["f1"])
+    status, _, body = request(server, "api/log?scope=refs&ref=refs%2Fheads%2Fbrand-new")
+    assert status == 200 and parse_stream(body)[0][0] == repo.shas["f1"]  # unknown -> asked git again
+    repo.git("branch", "-D", "brand-new")
+    status, _, body = request(server, "api/log?scope=refs&ref=refs%2Fheads%2Fbrand-new")
+    # still in the cached list: git log runs and reports the vanished ref with a non-zero exit
+    assert status == 200 and body.endswith(b"\n") and not body.endswith(b"\x1eEND\t0\n")
+    get_json(server, "api/meta")
+    assert request(server, "api/log?scope=refs&ref=refs%2Fheads%2Fbrand-new")[0] == 400
+
+
+def test_log_without_commits(empty_repo):
+    srv = GitGraphServer(str(empty_repo.path), auto_exit=False, avatars=False)
+    t = threading.Thread(target=srv.run, daemon=True)
+    t.start()
+    try:
+        for scope in ("all", "local", "head"):
+            status, _, body = request(srv, "api/log?scope=" + scope)
+            assert status == 200 and body == b"\x1eEND\t0\n", (scope, body)
+    finally:
+        srv.shutdown()
+        t.join(5)
+
+
+def test_git_process_counts(repo, monkeypatch):
+    """Each git start costs ~15 ms on macOS and ~60 ms on Windows: keep the counts low."""
+    import subprocess
+    srv = GitGraphServer(str(repo.path), auto_exit=False, avatars=False, watch_interval_s=3600)
+    t = threading.Thread(target=srv.run, daemon=True)
+    t.start()
+    started = []
+    real = subprocess.Popen
+
+    class Counting(real):  # subprocess.run starts its process through Popen too
+        def __init__(self, args, *a, **k):
+            started.append((list(args), k.get("env")))
+            super().__init__(args, *a, **k)
+
+    try:
+        assert srv._first_meta_done.wait(10)
+        get_json(srv, "api/meta")  # the warmed-up answer
+        srv.watcher.current()
+        srv.lifetime.connect("p")  # a page is open: the poller's signature is used
+        monkeypatch.setattr(subprocess, "Popen", Counting)
+
+        def count(fn):
+            del started[:]
+            fn()
+            return len(started)
+
+        assert count(lambda: get_json(srv, "api/meta")) <= 2
+        assert count(lambda: srv.watcher.current_state() and gitdata.repo_signature(srv.repo)) <= 2
+        for q in ("scope=all", "scope=local", "scope=head", "scope=refs&ref=refs%2Fheads%2Fwip"):
+            assert count(lambda: request(srv, "api/log?" + q)) == 1, q
+        log_env = started[-1][1]
+        assert log_env is not None and log_env.get("GIT_FLUSH") == "0"  # git writes whole blocks
+    finally:
+        monkeypatch.undo()
+        srv.lifetime.disconnect("p")
+        srv.shutdown()
+        t.join(5)

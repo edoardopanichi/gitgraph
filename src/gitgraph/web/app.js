@@ -38,7 +38,13 @@
   var detailsBody = $('details-body');
   var searchInput = $('search');
   var searchCount = $('search-count');
-  var scopeSel = $('scope');
+  var picker = $('picker');
+  var scopeBtn = $('scope');
+  var scopeLabel = $('scope-label');
+  var scopePop = $('scope-pop');
+  var scopeFind = $('scope-find');
+  var scopeQuick = $('scope-quick');
+  var scopeList = $('scope-list');
   var statsEl = $('stats');
   var loadingEl = $('loading');
   var emptyEl = $('empty');
@@ -255,6 +261,7 @@
       shas: [], parents: [], subj: [], author: [], email: [], ct: [], at: [],
       headRow: -1,
       matches: [], matchFlag: new Uint8Array(1024), matchQuery: '',
+      hay: [], // per row: lower-cased subject, author and e-mail, made by the first search
       done: false, ended: false, error: null, loadMs: 0,
     };
   }
@@ -397,6 +404,34 @@
         loadingEl.hidden = true;
         afterChunk();
       }
+      // Lines of plain ASCII are decoded together, every other line on its own. A string
+      // with one non-ASCII character takes two bytes per character, and the fields kept
+      // from a line keep the whole decoded string alive: decoding each read (64 KiB) at
+      // once would hold the history at two bytes per character (+13 MB on git/git).
+      function feed(bytes) {
+        var n = bytes.length, start = 0, p = 0;
+        while (p < n) {
+          var e = bytes.indexOf(10, p);
+          if (e < 0) e = n;
+          var alone = p === 0 && buf !== ''; // the rest of a line begun in the previous read
+          for (var i = p; !alone && i < e; i++) if (bytes[i] > 127) alone = true;
+          if (alone) {
+            if (p > start) feedText(bytes.subarray(start, p));
+            start = Math.min(e + 1, n);
+            feedText(bytes.subarray(p, start));
+          }
+          p = e + 1;
+        }
+        if (start < n) feedText(bytes.subarray(start, n));
+      }
+      function feedText(part) {
+        buf += decoder.decode(part, { stream: true });
+        var nl = buf.lastIndexOf('\n');
+        if (nl < 0) return;
+        var lines = buf.slice(0, nl).split('\n');
+        buf = buf.slice(nl + 1);
+        for (var i = 0; i < lines.length; i++) if (lines[i]) ingestLine(nd, lines[i]);
+      }
       function pump() {
         if (myGen !== gen) return;
         if (swapped && !S.loadAll && nd.n >= EAGER_ROWS && nd.n - lastVisibleRow() > PREFETCH_ROWS) {
@@ -410,13 +445,7 @@
         reader.read().then(function (r) {
           if (myGen !== gen) { reader.cancel().catch(function () {}); return; }
           if (r.done) { finish(); return; }
-          buf += decoder.decode(r.value, { stream: true });
-          var nl = buf.lastIndexOf('\n');
-          if (nl >= 0) {
-            var lines = buf.slice(0, nl).split('\n');
-            buf = buf.slice(nl + 1);
-            for (var i = 0; i < lines.length; i++) if (lines[i]) ingestLine(nd, lines[i]);
-          }
+          feed(r.value);
           if (!swapped && ready()) swap();
           var now = performance.now();
           if (swapped && (now - lastPaint > 60 || nd.n < 400)) { lastPaint = now; afterChunk(); }
@@ -968,25 +997,30 @@
     rowsEl.style.left = left + 'px';
     splitter.style.left = left + 'px';
     var count = D.n ? Math.min(visibleRows() + 1, D.n - S.first) : 0;
-    while (rowPool.length < count) {
+    while (count && rowPool.length < visibleRows() + 1) { // made on the first rows to show
       var el = document.createElement('div');
       el.className = 'row';
+      el.style.display = 'none';
       rowsEl.appendChild(el);
       rowPool.push(el);
     }
+    // Each row always uses the same pooled element (row mod pool size), so a
+    // scroll rebuilds only the rows that came into view, not every visible one.
+    var size = rowPool.length;
     var styleKey = S.query + '|' + S.theme;
-    for (var k = 0; k < rowPool.length; k++) {
+    var last = S.first + count - 1;
+    for (var k = 0; k < size; k++) {
       var el2 = rowPool[k];
-      if (k >= count) { if (el2.style.display !== 'none') el2.style.display = 'none'; continue; }
-      var r = S.first + k;
-      el2.style.display = '';
+      var r = S.first + ((k - S.first % size) + size) % size; // the row slot k shows, if any
+      if (r > last) { if (el2.style.display !== 'none') el2.style.display = 'none'; continue; }
+      if (el2.style.display === 'none') el2.style.display = '';
       el2.style.transform = 'translateY(' + (r * ROW_H - S.top) + 'px)';
       var key = r + '|' + styleKey + '|' + D.shas[r];
       if (rowContentKey[k] !== key) {
         rowContentKey[k] = key;
         el2.innerHTML = rowHtml(r);
-        el2.dataset.row = r;
       }
+      if (el2.dataset.row !== String(r)) el2.dataset.row = r;
       var cls = 'row' + (D.parents[r].length > 1 ? ' merge' : '') + (r === S.selected ? ' selected' : '') +
         (D.matchFlag[r] ? ' match' : '') + (r === S.hoverRow ? ' hover' : '');
       if (el2.className !== cls) el2.className = cls;
@@ -1355,10 +1389,16 @@
 
   // keyboard
   document.addEventListener('keydown', function (e) {
+    if (e.defaultPrevented) return; // handled where it happened (the branch picker)
     var tag = (e.target && e.target.tagName) || '';
     var typing = tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
     if ((e.metaKey || e.ctrlKey) && (e.key === 'f' || e.key === 'F')) {
       e.preventDefault(); searchInput.focus(); searchInput.select(); return;
+    }
+    if (!scopePop.hidden) { // the branch picker is open: it has its own keys
+      if (picker.contains(e.target)) return;
+      closePicker(false); // the focus went elsewhere without closing it
+      if (e.key === 'Escape') { e.preventDefault(); return; }
     }
     if (!overlay.hidden) {
       if (e.key === 'Escape' || e.key === '?') { closeHelp(); e.preventDefault(); }
@@ -1402,6 +1442,7 @@
       case 'n': stepMatch(1); break;
       case 'N': stepMatch(-1); break;
       case '?': openHelp(); break;
+      case 'b': openPicker(); break;
       default: return;
     }
     e.preventDefault();
@@ -1421,10 +1462,9 @@
   var searchTimer = 0;
   function testMatch(d, r) {
     var q = S.query;
-    var hit = d.subj[r].toLowerCase().indexOf(q) !== -1 ||
-      d.author[r].toLowerCase().indexOf(q) !== -1 ||
-      d.email[r].toLowerCase().indexOf(q) !== -1 ||
-      (q.length >= 4 && d.shas[r].indexOf(q) === 0);
+    var hay = d.hay[r];
+    if (hay === undefined) hay = d.hay[r] = (d.subj[r] + '\n' + d.author[r] + '\n' + d.email[r]).toLowerCase();
+    var hit = hay.indexOf(q) !== -1 || (q.length >= 4 && d.shas[r].indexOf(q) === 0);
     if (!hit) {
       var refs = labelRefs(d.shas[r]);
       if (refs) for (var i = 0; i < refs.length; i++) if (refs[i].name.toLowerCase().indexOf(q) !== -1) { hit = true; break; }
@@ -1509,31 +1549,198 @@
     // outside "all branches" they only filter the labels
     rem.title = all ? 'Show remote-tracking branches' : 'Show remote branch labels';
     tags.title = all ? 'Show tags' : 'Show tag labels';
-    if (scopeSel.value !== S.opts.scope) scopeSel.value = S.opts.scope;
+    scopeLabel.textContent = scopeTitle(S.opts.scope);
+    scopeBtn.title = 'Which refs to draw: ' + scopeTitle(S.opts.scope) + ' (b)';
   }
 
+  // ------------------------------------------------------ branch picker
+  // A searchable list of what to draw: all / local / current, then every
+  // branch, remote branch and tag, with quick buttons for the usual main lines.
+  var QUICK_NAMES = ['main', 'master', 'development', 'dev'];
+  var PICK_CAP = 250; // entries shown per group (thousands of tags would slow typing down)
+  var pick = { groups: [], quick: [], items: [], active: -1 };
+
+  function headName() {
+    return S.meta && S.meta.head.ref ? S.meta.head.ref.replace(/^refs\/heads\//, '') : 'detached HEAD';
+  }
+  function scopeTitle(scope) {
+    if (scope === 'all') return 'All branches' + (S.meta && S.meta.refs.length ? ' & tags' : '');
+    if (scope === 'local') return 'Local branches';
+    if (scope === 'head') return 'Current branch (' + headName() + ')';
+    var full = scope.slice(4);
+    var refs = S.meta ? S.meta.refs : [];
+    for (var i = 0; i < refs.length; i++) if (refs[i].full === full) return refs[i].name;
+    return full.replace(/^refs\/(heads|remotes|tags)\//, '');
+  }
+
+  // After every api/meta: the ref lists, the quick buttons, and a scope whose ref is gone.
   function fillScope() {
     var refs = S.meta.refs;
     var groups = { head: [], remote: [], tag: [] };
-    refs.forEach(function (r) { groups[r.kind].push(r); });
-    var headName = S.meta.head.ref ? S.meta.head.ref.replace(/^refs\/heads\//, '') : 'detached HEAD';
-    var html = '<option value="all">All branches' + (refs.length ? ' &amp; tags' : '') + '</option>' +
-      '<option value="local">Local branches</option>' +
-      '<option value="head">Current branch (' + esc(headName) + ')</option>';
-    [['head', 'Branches'], ['remote', 'Remote branches'], ['tag', 'Tags']].forEach(function (g) {
-      var list = groups[g[0]];
-      if (!list.length) return;
-      if (g[0] === 'tag') list = list.slice().reverse();
-      html += '<optgroup label="' + g[1] + '">' + list.map(function (r) {
-        return '<option value="ref:' + esc(r.full) + '">' + esc(r.name) + '</option>';
-      }).join('') + '</optgroup>';
+    refs.forEach(function (r) {
+      groups[r.kind].push({ value: 'ref:' + r.full, name: r.name, kind: r.kind, low: r.name.toLowerCase() });
     });
-    scopeSel.innerHTML = html;
+    groups.tag.reverse();
+    pick.groups = [['head', 'Branches'], ['remote', 'Remote branches'], ['tag', 'Tags']].map(function (g) {
+      return { title: g[1], items: groups[g[0]] };
+    });
+    // main, master, development, dev: the local branch, else a remote copy (origin first)
+    pick.quick = [];
+    QUICK_NAMES.forEach(function (name) {
+      var local = null, remote = null;
+      groups.head.forEach(function (r) { if (r.name === name) local = r; });
+      groups.remote.forEach(function (r) {
+        if (r.name.slice(r.name.indexOf('/') + 1) !== name) return;
+        if (!remote || (r.name.indexOf('origin/') === 0 && remote.name.indexOf('origin/') !== 0)) remote = r;
+      });
+      if (local || remote) pick.quick.push(local || remote);
+    });
     if (S.opts.scope.indexOf('ref:') === 0 && !refs.some(function (r) { return 'ref:' + r.full === S.opts.scope; })) {
       S.opts.scope = 'all';
     }
-    scopeSel.value = S.opts.scope;
+    if (!scopePop.hidden) { // a live refresh: keep the item the user is on, and the scroll position
+      var onValue = pick.items[pick.active], top = scopeList.scrollTop;
+      renderPicker();
+      scopeList.scrollTop = top;
+      if (pick.items.indexOf(onValue) >= 0) setActive(pick.items.indexOf(onValue), 'stay');
+    }
   }
+
+  var PICK_ICON = { head: ICON.branch, remote: ICON.cloud, tag: ICON.tag };
+  function renderPicker() {
+    var q = scopeFind.value.trim().toLowerCase();
+    var cur = S.opts.scope;
+    var html = '';
+    pick.items = [];
+    function item(value, label, kind) {
+      var i = pick.items.length;
+      pick.items.push(value);
+      return '<div class="pick-item" role="option" id="pick-' + i + '" data-i="' + i + '" aria-selected="' + (value === cur) + '">' +
+        (kind ? '<span class="pick-icon">' + PICK_ICON[kind] + '</span>' : '') +
+        '<span class="pick-name">' + highlight(label, q) + '</span>' +
+        (value === cur ? '<span class="pick-check" aria-hidden="true">✓</span>' : '') + '</div>';
+    }
+    [['all', scopeTitle('all')], ['local', scopeTitle('local')], ['head', scopeTitle('head')]].forEach(function (o) {
+      if (!q || o[1].toLowerCase().indexOf(q) !== -1) html += item(o[0], o[1], '');
+    });
+    pick.groups.forEach(function (g) {
+      var found = q ? g.items.filter(function (r) { return r.low.indexOf(q) !== -1; }) : g.items;
+      if (!found.length) return;
+      html += '<div class="pick-group" role="presentation"><span>' + esc(g.title) + '</span>' +
+        (q ? '<span>' + found.length.toLocaleString() + ' of ' + g.items.length.toLocaleString() + '</span>' : '') + '</div>';
+      for (var k = 0; k < found.length && k < PICK_CAP; k++) html += item(found[k].value, found[k].name, found[k].kind);
+      if (found.length > PICK_CAP) {
+        html += '<div class="pick-more">' + (found.length - PICK_CAP).toLocaleString() + ' more: type to narrow the list</div>';
+      }
+    });
+    if (!pick.items.length) html = '<div class="pick-more">No branch or tag matches “' + esc(q) + '”</div>';
+    scopeList.innerHTML = html;
+    scopeQuick.hidden = !!q || !pick.quick.length;
+    scopeQuick.innerHTML = scopeQuick.hidden ? '' : '<span class="pick-quick-label">Show in graph</span>' +
+      pick.quick.map(function (r) {
+        return '<button type="button" class="pick-pill ' + r.kind + '" data-value="' + esc(r.value) + '" aria-pressed="' +
+          (r.value === cur) + '" title="Draw only ' + esc(r.name) + ' and its history">' + PICK_ICON[r.kind] +
+          '<span>' + esc(r.name) + '</span></button>';
+      }).join('');
+    var sel = pick.items.indexOf(cur);
+    setActive(q || sel < 0 ? 0 : sel, q ? '' : 'center');
+  }
+  // scroll: 'center' (on open), 'stay' (hover, refresh: the entry under the pointer must
+  // not move away) or '' (keys: scroll just enough to show it)
+  function setActive(i, scroll) {
+    var prev = scopeList.querySelector('.pick-item.active');
+    if (prev) prev.classList.remove('active');
+    pick.active = pick.items.length ? Math.max(0, Math.min(pick.items.length - 1, i)) : -1;
+    var el = pick.active >= 0 ? $('pick-' + pick.active) : null;
+    if (!el) { scopeFind.removeAttribute('aria-activedescendant'); return; }
+    el.classList.add('active');
+    scopeFind.setAttribute('aria-activedescendant', el.id);
+    var top = el.offsetTop, bottom = top + el.offsetHeight;
+    if (scroll === 'stay') return;
+    if (scroll === 'center') scopeList.scrollTop = top - scopeList.clientHeight / 2;
+    else if (top < scopeList.scrollTop + 28) scopeList.scrollTop = top - 28; // keep a group title in view
+    else if (bottom > scopeList.scrollTop + scopeList.clientHeight) scopeList.scrollTop = bottom - scopeList.clientHeight;
+  }
+  function openPicker() {
+    if (!S.meta || !scopePop.hidden) return;
+    hideTooltip();
+    scopeFind.value = '';
+    scopePop.hidden = false;
+    scopeBtn.setAttribute('aria-expanded', 'true');
+    scopeFind.setAttribute('aria-expanded', 'true');
+    // stay inside the window (the button can be far right in a narrow window)
+    scopePop.style.left = '0px';
+    var box = scopePop.getBoundingClientRect();
+    var over = box.right - (window.innerWidth - 8);
+    if (over > 0) scopePop.style.left = -Math.min(over, Math.max(0, box.left - 8)) + 'px';
+    renderPicker();
+    scopeFind.focus();
+  }
+  function closePicker(focusBack) {
+    if (scopePop.hidden) return;
+    scopePop.hidden = true;
+    scopeBtn.setAttribute('aria-expanded', 'false');
+    scopeFind.setAttribute('aria-expanded', 'false');
+    scopeList.innerHTML = ''; // thousands of entries: built again on the next open
+    scopeQuick.innerHTML = '';
+    if (focusBack) scopeBtn.focus();
+  }
+  function choose(value) {
+    closePicker(false);
+    if (value && value !== S.opts.scope) {
+      S.opts.scope = value;
+      syncControls();
+      load(false);
+    }
+    viewport.focus({ preventScroll: true });
+  }
+  scopeBtn.addEventListener('click', function () { if (scopePop.hidden) openPicker(); else closePicker(true); });
+  scopeBtn.addEventListener('keydown', function (e) {
+    if (e.key === 'ArrowDown') { e.preventDefault(); openPicker(); }
+    else if (e.key === 'Escape' && !scopePop.hidden) { e.preventDefault(); closePicker(true); }
+  });
+  scopeFind.addEventListener('input', renderPicker);
+  scopeFind.addEventListener('keydown', function (e) {
+    var page = Math.max(1, Math.floor(scopeList.clientHeight / 30) - 1);
+    switch (e.key) {
+      case 'ArrowDown': setActive(pick.active + 1); break;
+      case 'ArrowUp': setActive(pick.active - 1); break;
+      case 'PageDown': setActive(pick.active + page); break;
+      case 'PageUp': setActive(pick.active - page); break;
+      case 'Enter': if (pick.active >= 0) choose(pick.items[pick.active]); break;
+      case 'Escape':
+        if (scopeFind.value) { scopeFind.value = ''; renderPicker(); } else closePicker(true);
+        break;
+      default: return;
+    }
+    e.preventDefault();
+  });
+  scopePop.addEventListener('mousedown', function (e) { // keep the focus in the search box
+    if (e.target !== scopeFind) e.preventDefault();
+  });
+  // Escape anywhere in the popup (a quick button reached with Tab, say) closes it
+  scopePop.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && e.target !== scopeFind) { e.preventDefault(); closePicker(true); }
+  });
+  scopeList.addEventListener('click', function (e) {
+    var it = e.target.closest('.pick-item');
+    if (it) choose(pick.items[+it.dataset.i]);
+  });
+  scopeList.addEventListener('mousemove', function (e) {
+    var it = e.target.closest('.pick-item');
+    if (it && +it.dataset.i !== pick.active) setActive(+it.dataset.i, 'stay');
+  });
+  scopeQuick.addEventListener('click', function (e) {
+    var b = e.target.closest('.pick-pill');
+    if (b) choose(b.dataset.value);
+  });
+  // close when a click or the focus goes elsewhere
+  document.addEventListener('mousedown', function (e) {
+    if (!scopePop.hidden && !picker.contains(e.target)) closePicker(false);
+  });
+  picker.addEventListener('focusout', function (e) {
+    if (!scopePop.hidden && e.relatedTarget && !picker.contains(e.relatedTarget)) closePicker(false);
+  });
 
   document.querySelectorAll('.segmented button').forEach(function (b) {
     b.addEventListener('click', function () {
@@ -1545,7 +1752,6 @@
   });
   $('toggle-remotes').addEventListener('click', function () { S.opts.remotes = !S.opts.remotes; syncControls(); load(true); });
   $('toggle-tags').addEventListener('click', function () { S.opts.tags = !S.opts.tags; syncControls(); load(true); });
-  scopeSel.addEventListener('change', function () { S.opts.scope = scopeSel.value; syncControls(); load(false); viewport.focus(); });
 
   function applyMeta(meta) {
     S.meta = meta;
@@ -1637,8 +1843,9 @@
   fetchJSON('api/meta').then(function (meta) {
     var d = meta.defaults;
     S.opts = { order: d.order, scope: d.scope, remotes: d.remotes, tags: d.tags };
-    applyMeta(meta);
+    S.meta = meta; // enough for load(): start the history request before the ref bookkeeping
     load(false);
+    applyMeta(meta);
     connectEvents();
     viewport.focus({ preventScroll: true });
   }).catch(function (err) {
@@ -1649,7 +1856,7 @@
 
   // test/debug hook (used by the automated UI checks)
   window.__gitgraph = {
-    state: S, select: select, selectSha: selectSha, showTooltip: showTooltip, X: X, Y: Y, render: render,
+    state: S, select: select, selectSha: selectSha, openPicker: openPicker, reload: reloadAll, showTooltip: showTooltip, X: X, Y: Y, render: render,
     data: function () { return D; },
     dot: function (r) { // client coordinates of a commit dot
       var rect = bodyEl.getBoundingClientRect();
