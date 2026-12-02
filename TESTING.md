@@ -35,8 +35,8 @@ pytest -m large -v -s                                   # clones git/git to a te
 GITGRAPH_LARGE_REPO=/path/to/git pytest -m large -v -s  # reuse a clone you keep
 ```
 
-It prints the timings (reference on a 2024 laptop: first rows ~0.6 s, fully loaded ~2.7 s for
-86,446 commits / 282 lanes) - compare them on each OS.
+It prints the timings (reference on a 2024 laptop: first rows ~0.4 s, fully loaded ~1.5 s for
+86,479 commits / 282 lanes) - compare them on each OS.
 
 `test_ui.py` needs Node.js >= 20 and a Chromium browser (`GITGRAPH_TEST_CHROME=<path>` to choose
 one). It is skipped otherwise; check the `-rs` summary so a skip is not mistaken for a pass.
@@ -301,10 +301,19 @@ git 2.25 (old LTS; CI covers the oldest available Python), read-only or NFS home
 
 | Case | Result |
 | --- | --- |
-| git/git, 86k commits, 282 lanes | first rows immediately, full load ~2.4 s (git log ~1.1 s) |
+| git/git, 86k commits, 282 lanes | first rows ~0.3 s, full load ~1.4 s (git log alone ~1.0 s) |
 | Layout of 200k synthetic commits with 21k open branches | ~0.43 s |
 | 50k branch tips on one commit | 0.7 MiB of checkpoints, 0.1 s |
 | `gitgraph` command until the window is requested | ~0.3 s |
 
 Compare against these on the other systems; a large gap points at the platform (process
 spawning on Windows is much slower, for instance).
+
+To compare two versions phase by phase (start, api/meta, api/log, refresh poll, page load,
+scroll, search, reload, git process counts), run the same script against both trees:
+
+```sh
+git worktree add /tmp/gg-main main
+python tests/bench.py /tmp/gg-main /path/to/git . --runs 5 --out before.json
+python tests/bench.py .            /path/to/git . --runs 5 --out after.json
+```

@@ -198,7 +198,10 @@ def test_every_feature_renders_cleanly(ui_server, demo_repo, width, height, them
         {"eval": "document.getElementById('scope-find').value + '|' + document.getElementById('scope-pop').hidden", "name": "afterEsc1"},
         {"key": "Escape"}, {"wait": 100},
         {"eval": "document.getElementById('scope-pop').hidden && document.activeElement.id", "name": "afterEsc2"},
-        {"eval": "document.getElementById('viewport').focus(); 1"},
+        # the graph's keys work again with the focus back on the picker button
+        {"key": "/"}, {"wait": 100},
+        {"eval": "document.activeElement.id", "name": "afterPickerSlash"},
+        {"key": "Escape"}, {"wait": 100},
         # theme switch
         {"eval": "document.getElementById('theme').click(); document.documentElement.getAttribute('data-theme')",
          "name": "themeAfterToggle"},
@@ -222,6 +225,7 @@ def test_every_feature_renders_cleanly(ui_server, demo_repo, width, height, them
     assert res["pickerFound"] == "feature/port-sides"
     assert res["afterEsc1"] == "|false"  # the first Escape clears the search
     assert res["afterEsc2"] == "scope"  # the second closes the list
+    assert res["afterPickerSlash"] == "search"
     check_audits(res)
 
 
@@ -374,6 +378,8 @@ def long_server(tmp_path_factory):
         if i:
             lines.append("from :%d" % parent)
         lines.append("")
+    for i in range(80):  # enough branches for the picker's list to scroll
+        lines += ["reset refs/heads/topic-%02d" % i, "from :%d" % (10 + i * 7), ""]
     subprocess.run(["git", "-C", str(r.path), "fast-import", "--quiet"], input="\n".join(lines).encode(),
                    check=True, env=r.env)
     r.git("checkout", "-q", "-f", "main")
@@ -412,6 +418,66 @@ REBUILT = """(function () {
   v.scrollTop += 28; g.render();
   return new Promise(function (res) { setTimeout(function () { mo.disconnect(); res(changed.size); }, 0); });
 })()"""
+
+
+# the picker's highlighted entry is fully inside the visible part of the list
+ACTIVE_IN_VIEW = """(function () {
+  var a = document.querySelector('.pick-item.active'), l = document.getElementById('scope-list');
+  if (!a) return 'no active item';
+  var r = a.getBoundingClientRect(), q = l.getBoundingClientRect();
+  return r.top >= q.top - 0.5 && r.bottom <= q.bottom + 0.5 ? true : [r.top, r.bottom, q.top, q.bottom].join(' ');
+})()"""
+# the centre of the last entry that is fully visible in the list
+LAST_VISIBLE = """(function (dy) {
+  var l = document.getElementById('scope-list').getBoundingClientRect(), best = null;
+  document.querySelectorAll('.pick-item').forEach(function (el) { var r = el.getBoundingClientRect(); if (r.bottom <= l.bottom) best = r; });
+  return JSON.stringify([best.left + 40, best.top + best.height / 2 + dy]);
+})"""
+
+
+def test_picker_keyboard_mouse_and_focus(long_server):
+    """The highlighted entry stays in view, hovering does not scroll, Escape always closes the list."""
+    pop_hidden = "document.getElementById('scope-pop').hidden"
+    steps = [{"until": LOADED, "timeout": 60000}, {"key": "b"}, {"wait": 200},
+             {"eval": "document.querySelectorAll('.pick-item').length", "name": "items"}]
+    steps += [{"key": "ArrowDown"}] * 40 + [{"eval": ACTIVE_IN_VIEW, "name": "view:down40"}]
+    steps += [{"key": "ArrowUp"}] * 25 + [{"eval": ACTIVE_IN_VIEW, "name": "view:up25"}]
+    steps += [
+        {"key": "PageDown"}, {"eval": ACTIVE_IN_VIEW, "name": "view:pageDown"},
+        {"key": "PageUp"}, {"eval": ACTIVE_IN_VIEW, "name": "view:pageUp"},
+        {"key": "Home"}, {"eval": "document.getElementById('scope-list').scrollTop = 0; 1"},
+        # hover the last entry in view: it becomes the active one and the list stays put
+        {"eval": "document.getElementById('scope-list').scrollTop", "name": "scrollBefore"},
+        {"moveEval": LAST_VISIBLE + "(-2)"}, {"wait": 50}, {"moveEval": LAST_VISIBLE + "(0)"}, {"wait": 50},
+        {"moveEval": LAST_VISIBLE + "(2)"}, {"wait": 50},
+        {"eval": "document.getElementById('scope-list').scrollTop", "name": "scrollAfter"},
+        {"eval": ACTIVE_IN_VIEW, "name": "view:hover"},
+        # a click on the "Show in graph" caption keeps the focus in the search box
+        {"clickEval": "(function () { var r = document.querySelector('.pick-quick-label').getBoundingClientRect();"
+                      " return JSON.stringify([r.left + 5, r.top + r.height / 2]); })()"},
+        {"eval": "document.activeElement.id", "name": "focusAfterCaption"},
+        {"key": "Escape"}, {"wait": 50}, {"eval": pop_hidden, "name": "closedByEscape"},
+        {"eval": "document.getElementById('scope-find').getAttribute('aria-expanded')", "name": "ariaClosed"},
+        # Escape on a quick button closes too, and does not also clear the graph's selection
+        {"eval": "__gitgraph.select(3); 1"}, {"key": "b"}, {"wait": 100},
+        {"eval": "document.querySelector('.pick-pill').focus(); 1"},
+        {"key": "Escape"}, {"wait": 50}, {"eval": pop_hidden, "name": "closedFromPill"},
+        {"eval": "__gitgraph.state.selected", "name": "selectionKept"},
+        # then the graph's keys work right away
+        {"key": "j"}, {"wait": 50}, {"eval": "__gitgraph.state.selected", "name": "afterJ"},
+        audit("picker-closed"),
+    ]
+    res = run_plan(long_server, {"width": 1100, "height": 600, "steps": steps})
+    assert res["items"] > 80
+    for k, v in res.items():
+        if k.startswith("view:"):
+            assert v is True, (k, v)
+    assert res["scrollAfter"] == res["scrollBefore"]
+    assert res["focusAfterCaption"] == "scope-find"
+    assert res["closedByEscape"] is True and res["ariaClosed"] == "false"
+    assert res["closedFromPill"] is True and res["selectionKept"] == 3
+    assert res["afterJ"] == 4
+    check_audits(res)
 
 
 def test_rows_are_reused_while_scrolling(long_server):

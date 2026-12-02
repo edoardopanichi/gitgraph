@@ -553,7 +553,7 @@ class Handler(BaseHTTPRequestHandler):
             # names the page got from api/meta: checked against git's own list (cached)
             if not wanted or not srv.known_refs(wanted):
                 bad = [r for r in wanted if r not in srv._known_refs]
-                raise ValueError("unknown ref: %s" % (bad[0] if bad else "(none)"))
+                raise ValueError("unknown ref: %s" % (bad or wanted or ["(none)"])[0])
         try:
             max_count = int((q.get("max") or [str(srv.defaults["maxCount"])])[-1])
         except ValueError:

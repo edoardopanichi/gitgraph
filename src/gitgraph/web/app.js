@@ -1389,11 +1389,16 @@
 
   // keyboard
   document.addEventListener('keydown', function (e) {
+    if (e.defaultPrevented) return; // handled where it happened (the branch picker)
     var tag = (e.target && e.target.tagName) || '';
     var typing = tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
-    if (e.target && e.target.closest && e.target.closest('#picker')) return; // the branch picker's own keys
     if ((e.metaKey || e.ctrlKey) && (e.key === 'f' || e.key === 'F')) {
       e.preventDefault(); searchInput.focus(); searchInput.select(); return;
+    }
+    if (!scopePop.hidden) { // the branch picker is open: it has its own keys
+      if (picker.contains(e.target)) return;
+      closePicker(false); // the focus went elsewhere without closing it
+      if (e.key === 'Escape') { e.preventDefault(); return; }
     }
     if (!overlay.hidden) {
       if (e.key === 'Escape' || e.key === '?') { closeHelp(); e.preventDefault(); }
@@ -1593,7 +1598,12 @@
     if (S.opts.scope.indexOf('ref:') === 0 && !refs.some(function (r) { return 'ref:' + r.full === S.opts.scope; })) {
       S.opts.scope = 'all';
     }
-    if (!scopePop.hidden) renderPicker();
+    if (!scopePop.hidden) { // a live refresh: keep the item the user is on, and the scroll position
+      var onValue = pick.items[pick.active], top = scopeList.scrollTop;
+      renderPicker();
+      scopeList.scrollTop = top;
+      if (pick.items.indexOf(onValue) >= 0) setActive(pick.items.indexOf(onValue));
+    }
   }
 
   var PICK_ICON = { head: ICON.branch, remote: ICON.cloud, tag: ICON.tag };
@@ -1654,6 +1664,7 @@
     scopeFind.value = '';
     scopePop.hidden = false;
     scopeBtn.setAttribute('aria-expanded', 'true');
+    scopeFind.setAttribute('aria-expanded', 'true');
     // stay inside the window (the button can be far right in a narrow window)
     scopePop.style.left = '0px';
     var box = scopePop.getBoundingClientRect();
@@ -1666,6 +1677,7 @@
     if (scopePop.hidden) return;
     scopePop.hidden = true;
     scopeBtn.setAttribute('aria-expanded', 'false');
+    scopeFind.setAttribute('aria-expanded', 'false');
     scopeList.innerHTML = ''; // thousands of entries: built again on the next open
     scopeQuick.innerHTML = '';
     if (focusBack) scopeBtn.focus();
@@ -1682,7 +1694,7 @@
   scopeBtn.addEventListener('click', function () { if (scopePop.hidden) openPicker(); else closePicker(true); });
   scopeBtn.addEventListener('keydown', function (e) {
     if (e.key === 'ArrowDown') { e.preventDefault(); openPicker(); }
-    else if (e.key === 'Escape') closePicker(true);
+    else if (e.key === 'Escape' && !scopePop.hidden) { e.preventDefault(); closePicker(true); }
   });
   scopeFind.addEventListener('input', renderPicker);
   scopeFind.addEventListener('keydown', function (e) {
@@ -1700,7 +1712,13 @@
     }
     e.preventDefault();
   });
-  scopeList.addEventListener('mousedown', function (e) { e.preventDefault(); }); // keep the focus in the search box
+  scopePop.addEventListener('mousedown', function (e) { // keep the focus in the search box
+    if (e.target !== scopeFind) e.preventDefault();
+  });
+  // Escape anywhere in the popup (a quick button reached with Tab, say) closes it
+  scopePop.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && e.target !== scopeFind) { e.preventDefault(); closePicker(true); }
+  });
   scopeList.addEventListener('click', function (e) {
     var it = e.target.closest('.pick-item');
     if (it) choose(pick.items[+it.dataset.i]);

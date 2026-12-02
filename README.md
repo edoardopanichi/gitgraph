@@ -38,7 +38,7 @@ them). The only network access is for author pictures, see below.
   children (clickable), changed files with `+/-` counts.
 - **Fast on big histories**: `git log` is streamed into the page, the layout is incremental and
   only the visible rows are drawn. git/git (86k commits, 282 lanes) shows its first screen
-  right away and is fully laid out in about 2.5 s, most of it spent inside `git log` itself.
+  right away and is fully laid out in about 1.4 s, most of it spent inside `git log` itself.
   Beyond 200k commits the rest loads as you scroll.
 - **Live**: commit, fetch or switch branches in a terminal and the graph refreshes by itself,
   keeping your position.

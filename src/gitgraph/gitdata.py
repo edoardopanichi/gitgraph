@@ -202,7 +202,7 @@ def head_info(repo: str) -> Dict[str, Optional[str]]:
     except GitError:
         out = None  # unborn (or something unusual): ask the two questions separately
     if out is not None:
-        lines = out.decode("utf-8", "replace").split("\n")
+        lines = out.decode("utf-8", "replace").replace("\r", "").split("\n")
         if len(lines) == 3 and lines[2] == "" and SHA_RE.match(lines[0]) and len(lines[0]) >= 40:
             if lines[1] == "HEAD":
                 return {"sha": lines[0], "ref": None}
@@ -279,7 +279,9 @@ def log_args(
 
     ``scope`` is ``all`` (branches + optional remotes/tags + HEAD), ``local``
     (local branches + HEAD), ``head`` (HEAD only) or ``refs`` (the given full
-    ref names, which the caller must have validated).
+    ref names, which the caller must have validated). ``has_head=False`` leaves HEAD out
+    (a repository without commits); the server does not need it: all/local/head pass
+    ``--ignore-missing``, which lets git skip a HEAD that does not exist yet.
     """
     if order not in ORDERS:
         raise ValueError("bad order: %r" % order)
