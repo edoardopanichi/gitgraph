@@ -427,6 +427,12 @@ ACTIVE_IN_VIEW = """(function () {
   var r = a.getBoundingClientRect(), q = l.getBoundingClientRect();
   return r.top >= q.top - 0.5 && r.bottom <= q.bottom + 0.5 ? true : [r.top, r.bottom, q.top, q.bottom].join(' ');
 })()"""
+# a point dy px from the top of the first entry that is fully visible in the list
+FIRST_VISIBLE = """(function (dy) {
+  var l = document.getElementById('scope-list').getBoundingClientRect(), best = null;
+  document.querySelectorAll('.pick-item').forEach(function (el) { var r = el.getBoundingClientRect(); if (!best && r.top >= l.top) best = r; });
+  return JSON.stringify([best.left + 40, best.top + 8 - dy]);
+})"""
 # the centre of the last entry that is fully visible in the list
 LAST_VISIBLE = """(function (dy) {
   var l = document.getElementById('scope-list').getBoundingClientRect(), best = null;
@@ -452,6 +458,18 @@ def test_picker_keyboard_mouse_and_focus(long_server):
         {"moveEval": LAST_VISIBLE + "(2)"}, {"wait": 50},
         {"eval": "document.getElementById('scope-list').scrollTop", "name": "scrollAfter"},
         {"eval": ACTIVE_IN_VIEW, "name": "view:hover"},
+        # scrolled down, hovering the first entry in view (near the top edge) does not scroll either
+        {"eval": "document.getElementById('scope-list').scrollTop = 600; document.getElementById('scope-list').scrollTop",
+         "name": "scrollTopBefore"},
+        {"moveEval": FIRST_VISIBLE + "(-4)"}, {"wait": 50}, {"moveEval": FIRST_VISIBLE + "(-3)"}, {"wait": 50},
+        {"moveEval": FIRST_VISIBLE + "(-2)"}, {"wait": 50}, {"moveEval": FIRST_VISIBLE + "(-1)"}, {"wait": 50},
+        {"eval": "document.getElementById('scope-list').scrollTop", "name": "scrollTopAfter"},
+        # a live refresh keeps the list where the user scrolled it
+        {"eval": "document.getElementById('scope-list').scrollTop = 1200; __gitgraph.reload(true)", "name": "reloaded"},
+        {"wait": 300},
+        {"eval": "document.getElementById('scope-list').scrollTop", "name": "scrollAfterRefresh"},
+        {"eval": "!document.getElementById('scope-pop').hidden", "name": "openAfterRefresh"},
+        {"eval": "document.getElementById('scope-list').scrollTop = 0; 1"},
         # a click on the "Show in graph" caption keeps the focus in the search box
         {"clickEval": "(function () { var r = document.querySelector('.pick-quick-label').getBoundingClientRect();"
                       " return JSON.stringify([r.left + 5, r.top + r.height / 2]); })()"},
@@ -473,6 +491,9 @@ def test_picker_keyboard_mouse_and_focus(long_server):
         if k.startswith("view:"):
             assert v is True, (k, v)
     assert res["scrollAfter"] == res["scrollBefore"]
+    assert res["scrollTopBefore"] == 600 and res["scrollTopAfter"] == 600
+    assert res["reloaded"] == "applied" and res["openAfterRefresh"] is True
+    assert res["scrollAfterRefresh"] == 1200
     assert res["focusAfterCaption"] == "scope-find"
     assert res["closedByEscape"] is True and res["ariaClosed"] == "false"
     assert res["closedFromPill"] is True and res["selectionKept"] == 3

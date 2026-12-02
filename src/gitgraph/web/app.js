@@ -1602,7 +1602,7 @@
       var onValue = pick.items[pick.active], top = scopeList.scrollTop;
       renderPicker();
       scopeList.scrollTop = top;
-      if (pick.items.indexOf(onValue) >= 0) setActive(pick.items.indexOf(onValue));
+      if (pick.items.indexOf(onValue) >= 0) setActive(pick.items.indexOf(onValue), 'stay');
     }
   }
 
@@ -1643,9 +1643,11 @@
           '<span>' + esc(r.name) + '</span></button>';
       }).join('');
     var sel = pick.items.indexOf(cur);
-    setActive(q || sel < 0 ? 0 : sel, !q);
+    setActive(q || sel < 0 ? 0 : sel, q ? '' : 'center');
   }
-  function setActive(i, center) {
+  // scroll: 'center' (on open), 'stay' (hover, refresh: the entry under the pointer must
+  // not move away) or '' (keys: scroll just enough to show it)
+  function setActive(i, scroll) {
     var prev = scopeList.querySelector('.pick-item.active');
     if (prev) prev.classList.remove('active');
     pick.active = pick.items.length ? Math.max(0, Math.min(pick.items.length - 1, i)) : -1;
@@ -1654,7 +1656,8 @@
     el.classList.add('active');
     scopeFind.setAttribute('aria-activedescendant', el.id);
     var top = el.offsetTop, bottom = top + el.offsetHeight;
-    if (center) scopeList.scrollTop = top - scopeList.clientHeight / 2;
+    if (scroll === 'stay') return;
+    if (scroll === 'center') scopeList.scrollTop = top - scopeList.clientHeight / 2;
     else if (top < scopeList.scrollTop + 28) scopeList.scrollTop = top - 28; // keep a group title in view
     else if (bottom > scopeList.scrollTop + scopeList.clientHeight) scopeList.scrollTop = bottom - scopeList.clientHeight;
   }
@@ -1725,7 +1728,7 @@
   });
   scopeList.addEventListener('mousemove', function (e) {
     var it = e.target.closest('.pick-item');
-    if (it && +it.dataset.i !== pick.active) setActive(+it.dataset.i);
+    if (it && +it.dataset.i !== pick.active) setActive(+it.dataset.i, 'stay');
   });
   scopeQuick.addEventListener('click', function (e) {
     var b = e.target.closest('.pick-pill');
@@ -1853,7 +1856,7 @@
 
   // test/debug hook (used by the automated UI checks)
   window.__gitgraph = {
-    state: S, select: select, selectSha: selectSha, openPicker: openPicker, showTooltip: showTooltip, X: X, Y: Y, render: render,
+    state: S, select: select, selectSha: selectSha, openPicker: openPicker, reload: reloadAll, showTooltip: showTooltip, X: X, Y: Y, render: render,
     data: function () { return D; },
     dot: function (r) { // client coordinates of a commit dot
       var rect = bodyEl.getBoundingClientRect();
