@@ -276,3 +276,92 @@ def test_blobless_clone_details_and_files(repo, tmp_path, monkeypatch):
     res = gitdata.commit_files(path, repo.shas["m2"])
     assert res["limited"] is False
     assert res["files"] == [{"added": 1, "deleted": 0, "path": "c.txt"}]
+
+
+def test_watcher_polls_once_and_tracks_ref_and_head_changes(repo, monkeypatch):
+    from gitgraph.server import Broadcaster, Lifetime, RepoWatcher
+
+    repo.git("branch", "same")
+    repo.git("pack-refs", "--all")
+    watcher = RepoWatcher(str(repo.path), Lifetime(), Broadcaster())
+    initial = watcher.current()
+    calls = []
+    real = gitdata.run_git
+    monkeypatch.setattr(gitdata, "run_git", lambda r, args, **kw: calls.append(args[0]) or real(r, args, **kw))
+    assert watcher.current() == initial
+    assert calls == ["for-each-ref"]
+    repo.git("checkout", "-q", "same")
+    switched = watcher.current()
+    assert switched != initial
+    repo.git("checkout", "-q", "--detach")
+    detached = watcher.current()
+    assert detached != switched
+    repo.git("checkout", "-q", "--detach", repo.shas["m1"])
+    moved = watcher.current()
+    assert moved != detached
+    repo.git("tag", "added")
+    tagged = watcher.current()
+    assert tagged != moved
+    repo.git("fetch", "-q", ".", "refs/heads/main:refs/remotes/origin/fetched")
+    assert watcher.current() != tagged
+
+
+def test_unborn_head_with_other_branches(repo):
+    repo.git("symbolic-ref", "HEAD", "refs/heads/unborn")
+    path = str(repo.path)
+    assert gitdata.refs_and_head(path)[1] == {"sha": None, "ref": "refs/heads/unborn"}
+    assert len(read_log(path)) == len(repo.shas)
+    sig = gitdata.repo_signature(path)
+    repo.git("symbolic-ref", "HEAD", "refs/heads/another")
+    assert gitdata.repo_signature(path) != sig
+
+
+def test_worktree_head_and_shared_shallow_path(repo, tmp_path):
+    other = str(tmp_path / "linked")
+    repo.git("worktree", "add", "-q", other, "wip")
+    path = str(repo.path)
+    assert gitdata.refs_and_head(other)[1] == {"sha": repo.shas["w1"], "ref": "refs/heads/wip"}
+    assert gitdata.repo_signature(path) != gitdata.repo_signature(other)
+    assert os.path.normpath(gitdata.shallow_file(other)) == os.path.normpath(gitdata.shallow_file(path))
+
+
+def test_default_log_on_empty_repo(empty_repo):
+    assert read_log(empty_repo.path) == []
+
+
+def test_files_single_call_and_no_change_merge(repo, monkeypatch):
+    path = str(repo.path)
+    assert not gitdata.is_partial_clone(path)
+    calls = []
+    real = gitdata.run_git
+    monkeypatch.setattr(gitdata, "run_git", lambda r, args, **kw: calls.append(args[0]) or real(r, args, **kw))
+    assert gitdata.commit_files(path, repo.shas["m2"])["total"] == 1
+    assert calls == ["log"]
+    repo.git("merge", "-q", "-s", "ours", "--no-ff", "-m", "unchanged", "wip")
+    result = gitdata.commit_files(path, repo.git("rev-parse", "HEAD"))
+    assert result["merge"] and result["files"] == [] and not result["limited"]
+
+
+def test_raw_paths_keep_control_characters():
+    raw = b":000000 100644 0000000 abcd123 A\0path\twith\nnewline\0:160000 160000 1111111 2222222 M\0sub\0"
+    files, blobs = gitdata._parse_raw_z(raw)
+    assert blobs == {b"abcd123"}
+    assert files[0] == {"added": None, "deleted": None, "path": "path\twith\nnewline", "status": "A"}
+    assert files[1]["path"] == "sub"
+
+
+@pytest.mark.skipif(_git_version() < (2, 45), reason="git init --ref-format needs git 2.45")
+def test_reftable_signature_and_head(tmp_path):
+    from conftest import Repo
+
+    path = tmp_path / "reftable"
+    path.mkdir()
+    r = Repo(path, tmp_path)
+    r.git("init", "-q", "--ref-format=reftable")
+    r.git("symbolic-ref", "HEAD", "refs/heads/main")
+    sha = r.commit("initial")
+    r.git("branch", "alias")
+    before = gitdata.repo_signature(str(path))
+    r.git("checkout", "-q", "alias")
+    assert gitdata.repo_signature(str(path)) != before
+    assert gitdata.refs_and_head(str(path))[1] == {"sha": sha, "ref": "refs/heads/alias"}

@@ -224,10 +224,24 @@
   }
 
   // ---------------------------------------------------------------- theme
+  var canvasStyle;
   function applyTheme(theme) {
     S.theme = theme;
     document.documentElement.setAttribute('data-theme', theme);
     S.palette = PALETTE[theme];
+    var cs = getComputedStyle(document.documentElement);
+    var family = getComputedStyle(document.body).fontFamily;
+    canvasStyle = {
+      bg: cs.getPropertyValue('--bg').trim(),
+      selected: cs.getPropertyValue('--bg-select').trim(),
+      hover: cs.getPropertyValue('--bg-hover').trim(),
+      match: cs.getPropertyValue('--bg-match').trim(),
+      gutter: cs.getPropertyValue('--gutter-bg').trim(),
+      day: cs.getPropertyValue('--gutter-fg').trim(),
+      month: cs.getPropertyValue('--gutter-month').trim(),
+      dayFont: '11.5px ' + family,
+      monthFont: '600 11.5px ' + family,
+    };
     invalidateRows();
     schedule();
   }
@@ -270,29 +284,51 @@
     }
     p.push('remotes=' + (o.remotes ? 1 : 0), 'tags=' + (o.tags ? 1 : 0));
     if (S.meta && S.meta.defaults.maxCount) p.push('max=' + S.meta.defaults.maxCount);
+    if (gen === 1 && S.meta) p.push('initial=' + S.meta.signature);
     return 'api/log?' + p.join('&');
   }
 
-  function ingestLine(d, line) {
-    if (line.charCodeAt(0) === 0x1e) { // trailer "\x1eEND\t<rc>"
-      var rc = parseInt(line.split('\t')[1], 10);
+  // Decode only the individual fields. Slicing a decoded chunk can pin
+  // tens of kilobytes for one string, often as UTF-16 for a single accent.
+  var fieldDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+  function field(bytes, start, end) {
+    return fieldDecoder.decode(bytes.subarray(start, end));
+  }
+
+  function intern(people, value) {
+    var known = people.get(value);
+    if (known !== undefined) return known;
+    people.set(value, value);
+    return value;
+  }
+
+  var fieldEnds = new Uint32Array(6);
+  function ingestLine(d, bytes, start, end, people) {
+    if (bytes[start] === 0x1e) { // trailer "\x1eEND\t<rc>"
+      var rc = parseInt(field(bytes, start, end).split('\t')[1], 10);
       d.ended = true;
       if (rc) d.error = 'git log exited with code ' + rc;
       return;
     }
-    var f = line.split('\x1f');
-    if (f.length < 7) return;
-    var sha = f[0];
-    var parents = f[1] ? f[1].split(' ') : [];
+    var line = bytes.subarray(start, end);
+    var ends = fieldEnds, pos = -1;
+    for (var i = 0; i < ends.length; i++) {
+      pos = line.indexOf(0x1f, pos + 1);
+      if (pos < 0) return;
+      ends[i] = pos;
+    }
+    var sha = d.layout.canonicalSha(field(line, 0, ends[0]));
+    var parent = field(line, ends[0] + 1, ends[1]);
+    var parents = !parent ? [] : parent.indexOf(' ') < 0 ? [parent] : parent.split(' ');
     var row = d.layout.add(sha, parents);
     if (row !== d.n) return; // duplicate
     d.shas.push(sha);
     d.parents.push(parents);
-    d.ct.push(+f[2]);
-    d.at.push(+f[3]);
-    d.author.push(f[4]);
-    d.email.push(f[5]);
-    d.subj.push(f.length > 7 ? f.slice(6).join('\x1f') : f[6]);
+    d.ct.push(+field(line, ends[1] + 1, ends[2]));
+    d.at.push(+field(line, ends[2] + 1, ends[3]));
+    d.author.push(intern(people, field(line, ends[3] + 1, ends[4])));
+    d.email.push(intern(people, field(line, ends[4] + 1, ends[5])));
+    d.subj.push(field(line, ends[5] + 1, line.length)); // subject may contain more separators
     d.n++;
     if (S.meta && sha === S.meta.head.sha) d.headRow = row;
     if (S.query && d.matchQuery === S.query) testMatch(d, row);
@@ -380,14 +416,25 @@
     fetch(logUrl(), controller ? { signal: controller.signal } : {}).then(function (res) {
       if (!res.ok) return res.json().then(function (b) { throw new Error(b.error || ('HTTP ' + res.status)); });
       var reader = res.body.getReader();
-      var decoder = new TextDecoder('utf-8');
-      var buf = '';
-      var lastPaint = 0;
+      var people = new Map(), tail = new Uint8Array(512), tailLength = 0;
+      // Preserve split UTF-8 characters and avoid recopying a very long
+      // subject on every read. Complete lines are decoded in place.
+      function appendTail(part) {
+        var size = tailLength + part.length;
+        if (size > tail.length) {
+          var next = new Uint8Array(Math.max(size, tail.length * 2));
+          next.set(tail);
+          tail = next;
+        }
+        tail.set(part, tailLength);
+        tailLength = size;
+      }
+      var lastPaint = -Infinity;
       function finish() {
         if (myGen !== gen) return;
-        buf += decoder.decode();
-        if (buf) ingestLine(nd, buf);
-        buf = '';
+        if (tailLength) ingestLine(nd, tail, 0, tailLength, people);
+        people.clear();
+        tail = null;
         S.loading = false;
         nd.done = true;
         nd.loadMs = performance.now() - S.loadStart;
@@ -410,16 +457,24 @@
         reader.read().then(function (r) {
           if (myGen !== gen) { reader.cancel().catch(function () {}); return; }
           if (r.done) { finish(); return; }
-          buf += decoder.decode(r.value, { stream: true });
-          var nl = buf.lastIndexOf('\n');
-          if (nl >= 0) {
-            var lines = buf.slice(0, nl).split('\n');
-            buf = buf.slice(nl + 1);
-            for (var i = 0; i < lines.length; i++) if (lines[i]) ingestLine(nd, lines[i]);
+          var bytes = r.value;
+          var start = 0, nl;
+          if (tailLength) {
+            nl = bytes.indexOf(10);
+            if (nl < 0) { appendTail(bytes); pump(); return; }
+            appendTail(bytes.subarray(0, nl));
+            ingestLine(nd, tail, 0, tailLength, people);
+            tailLength = 0;
+            start = nl + 1;
           }
+          while ((nl = bytes.indexOf(10, start)) !== -1) {
+            if (nl > start) ingestLine(nd, bytes, start, nl, people);
+            start = nl + 1;
+          }
+          if (start < bytes.length) appendTail(bytes.subarray(start));
           if (!swapped && ready()) swap();
           var now = performance.now();
-          if (swapped && (now - lastPaint > 60 || nd.n < 400)) { lastPaint = now; afterChunk(); }
+          if (swapped && nd.n && now - lastPaint > 60) { lastPaint = now; afterChunk(); }
           pump();
         }, fail);
       }
@@ -596,20 +651,18 @@
       canvas.style.width = w + 'px';
       canvas.style.height = h + 'px';
     }
-    var cs = getComputedStyle(document.documentElement);
-    var bg = cs.getPropertyValue('--bg').trim();
+    var cs = canvasStyle;
+    var bg = cs.bg;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = cs.getPropertyValue('--gutter-bg').trim();
+    ctx.fillStyle = cs.gutter;
     ctx.fillRect(0, 0, GUTTER_W, h);
     if (!D.n) return;
 
     var first = S.first, last = lastVisibleRow();
     // row backgrounds inside the graph area (they continue the DOM rows)
-    var selBg = cs.getPropertyValue('--bg-select').trim();
-    var hovBg = cs.getPropertyValue('--bg-hover').trim();
-    var matchBg = cs.getPropertyValue('--bg-match').trim();
+    var selBg = cs.selected, hovBg = cs.hover, matchBg = cs.match;
     for (var r = first; r <= last; r++) {
       var fill = r === S.selected ? selBg : (D.matchFlag[r] ? matchBg : (r === S.hoverRow ? hovBg : null));
       if (fill) { ctx.fillStyle = fill; ctx.fillRect(GUTTER_W, r * ROW_H - S.top, S.refsW + S.paneW, ROW_H); }
@@ -627,9 +680,10 @@
     drawGutter(first, last, cs);
   }
 
+  var edgePaths = [];
   function drawEdges(first, last, h) {
     var L = D.layout;
-    var paths = [];
+    var paths = edgePaths;
     var pal = S.palette;
     var bend = ROW_H * 0.6;
     var lo = -ROW_H * 2, hi = h + ROW_H * 2;
@@ -656,7 +710,7 @@
       var color = L.eColor[e];
       var p = paths[color] || (paths[color] = new Path2D());
       var x1 = X(c1), y1 = Y(r1), xl = X(lane);
-      if (r2 >= 0 && r2 === r1 + 1) { curve(p, x1, y1, X(c2), Y(r2)); return; }
+      if (r2 === r1 + 1 && (lane !== c1 || lane !== c2)) { curve(p, x1, y1, X(c2), Y(r2)); return; }
       var vs = y1;
       if (c1 !== lane) { curve(p, x1, y1, xl, Y(r1 + 1)); vs = Y(r1 + 1); }
       if (r2 < 0) { line(p, xl, vs, openEnd); return; }
@@ -673,6 +727,7 @@
       if (!paths[c]) continue;
       ctx.strokeStyle = pal[c % pal.length];
       ctx.stroke(paths[c]);
+      paths[c] = null;
     }
   }
 
@@ -680,6 +735,7 @@
     var L = D.layout, pal = S.palette;
     for (var r = first; r <= last; r++) {
       var x = X(L.col[r]), y = Y(r);
+      if (x + 10 < graphLeft() || x - 10 > graphLeft() + S.paneW) continue;
       var color = pal[L.color[r] % pal.length];
       var merge = D.parents[r].length > 1;
       var big = r === S.hoverDot || r === S.selected;
@@ -727,14 +783,27 @@
   function drawOverflowFades(bg, h) {
     var maxX = graphContentW() - S.paneW;
     var w = 18;
-    if (S.graphX > 0) fade(graphLeft(), graphLeft() + w);
-    if (S.graphX < maxX - 1) fade(graphLeft() + S.paneW, graphLeft() + S.paneW - w);
+    if (maxX <= 0) return;
+    var left = graphLeft(), right = left + S.paneW;
+    if (canvasStyle.left !== left || canvasStyle.right !== right) {
+      canvasStyle.left = left;
+      canvasStyle.right = right;
+      canvasStyle.leftFade = fade(left, left + w);
+      canvasStyle.rightFade = fade(right, right - w);
+    }
+    if (S.graphX > 0) {
+      ctx.fillStyle = canvasStyle.leftFade;
+      ctx.fillRect(left, 0, w, h);
+    }
+    if (S.graphX < maxX - 1) {
+      ctx.fillStyle = canvasStyle.rightFade;
+      ctx.fillRect(right - w, 0, w, h);
+    }
     function fade(from, to) {
       var g = ctx.createLinearGradient(from, 0, to, 0);
       g.addColorStop(0, bg);
       g.addColorStop(1, transparentOf(bg));
-      ctx.fillStyle = g;
-      ctx.fillRect(Math.min(from, to), 0, w, h);
+      return g;
     }
   }
 
@@ -743,6 +812,7 @@
     if (!S.refsW) return;
     var x0 = graphLeft();
     ctx.lineWidth = 1.5;
+    ctx.globalAlpha = 0.75;
     for (var r = first; r <= last; r++) {
       if (!S.labelWidths.has(D.shas[r])) continue;
       var x1 = X(D.layout.col[r]) - 8, y = Y(r);
@@ -750,7 +820,6 @@
       var color = S.palette[D.layout.color[r] % S.palette.length];
       ctx.strokeStyle = color;
       ctx.fillStyle = color;
-      ctx.globalAlpha = 0.75;
       ctx.beginPath();
       ctx.moveTo(x0, y);
       ctx.lineTo(x1 - 4, y);
@@ -761,35 +830,34 @@
       ctx.lineTo(x1 - 5, y + 3.5);
       ctx.closePath();
       ctx.fill();
-      ctx.globalAlpha = 1;
     }
+    ctx.globalAlpha = 1;
   }
 
+  var gutterDate = new Date(0);
   function drawGutter(first, last, cs) {
-    var fg = cs.getPropertyValue('--gutter-fg').trim();
-    var monthFg = cs.getPropertyValue('--gutter-month').trim();
+    var d = gutterDate;
     ctx.textBaseline = 'middle';
     var prevKey = -1, prevMonth = -1;
     if (first > 0) {
-      var pd = new Date(D.ct[first - 1] * 1000);
-      prevKey = pd.getFullYear() * 10000 + pd.getMonth() * 100 + pd.getDate();
-      prevMonth = pd.getFullYear() * 100 + pd.getMonth();
+      d.setTime(D.ct[first - 1] * 1000);
+      prevKey = d.getFullYear() * 10000 + d.getMonth() * 100 + d.getDate();
     }
     for (var r = first; r <= last; r++) {
-      var d = new Date(D.ct[r] * 1000);
+      d.setTime(D.ct[r] * 1000);
       var y = Y(r);
       var key = d.getFullYear() * 10000 + d.getMonth() * 100 + d.getDate();
       var month = d.getFullYear() * 100 + d.getMonth();
       if (month !== prevMonth || r === first) {
-        ctx.font = '600 11.5px ' + getComputedStyle(document.body).fontFamily;
-        ctx.fillStyle = monthFg;
+        ctx.font = cs.monthFont;
+        ctx.fillStyle = cs.month;
         ctx.textAlign = 'left';
         var label = MONTHS[d.getMonth()] + (d.getFullYear() !== thisYear ? " '" + String(d.getFullYear()).slice(2) : '');
         ctx.fillText(label, 10, Math.max(y, ROW_H / 2));
       }
       if (key !== prevKey) {
-        ctx.font = '11.5px ' + getComputedStyle(document.body).fontFamily;
-        ctx.fillStyle = fg;
+        ctx.font = cs.dayFont;
+        ctx.fillStyle = cs.day;
         ctx.textAlign = 'right';
         ctx.fillText(String(d.getDate()), GUTTER_W - 10, y);
       }
@@ -1107,11 +1175,14 @@
     // Holding j/ArrowDown must not fire a git request per row: wait until the
     // selection settles (cached commits show at once).
     clearTimeout(detailsTimer);
-    var fast = S.detailCache.has(sha) && filesCache.has(sha);
-    detailsTimer = setTimeout(function () { if (details.dataset.sha === sha) loadDetails(r, sha); }, fast ? 0 : 140);
+    var now = performance.now();
+    var repeat = now - lastSelection < 100;
+    lastSelection = now;
+    var fast = !repeat || (S.detailCache.has(sha) && filesCache.has(sha));
+    detailsTimer = setTimeout(function () { if (details.dataset.sha === sha) loadDetails(r, sha); }, fast ? 0 : 80);
   }
 
-  var detailsTimer = 0;
+  var detailsTimer = 0, lastSelection = -Infinity;
   // refs and children depend on the loaded history: update them in place
   // (keeps the panel's scroll position) after a refresh
   function refreshDetailsMeta(r) {

@@ -291,3 +291,35 @@ def test_profile_pictures_replace_initials(demo_repo):
     assert res["pictures"] > 0 and res["initials"] > 0  # alice has a picture, the others keep initials
     assert res["loaded"] is True
     check_audits(res)
+
+
+def test_history_split_inside_utf8_and_trailer(ui_server):
+    """Feed the browser exact byte boundaries independently of HTTP buffering."""
+    split_stream = r"""
+    (function () {
+      var real = window.fetch;
+      window.fetch = function (url, opts) {
+        if (!url.startsWith('api/log?')) return real(url, opts);
+        var text = ['a'.repeat(40), '', '1', '2', 'Zoë', 'a@example.com',
+                    'x'.repeat(2048) + '🚀\x1fmore'].join('\x1f') + '\n\x1eEND\t0\n';
+        var bytes = new TextEncoder().encode(text);
+        return Promise.resolve(new Response(new ReadableStream({
+          start: function (out) {
+            for (var i = 0; i < bytes.length; i += 3) out.enqueue(bytes.slice(i, i + 3));
+            out.close();
+          }
+        })));
+      };
+      document.getElementById('toggle-tags').click();
+    })()
+    """
+    res = run_plan(ui_server, {"steps": [
+        {"until": LOADED, "timeout": 30000},
+        {"eval": split_stream, "name": "stream"},
+        {"until": "!__gitgraph.state.loading && __gitgraph.data().n === 1", "timeout": 5000},
+        {"eval": "__gitgraph.data().subj[0]", "name": "subject"},
+        {"eval": "__gitgraph.data().author[0]", "name": "author"},
+        {"eval": "__gitgraph.data().ended && !__gitgraph.data().error", "name": "ok"},
+    ]})
+    assert res["ok"] and res["author"] == "Zoë"
+    assert res["subject"] == "x" * 2048 + "🚀\x1fmore"

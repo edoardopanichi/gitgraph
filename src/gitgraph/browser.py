@@ -188,6 +188,10 @@ def app_window_argv(exe: str, url: str) -> List[str]:
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-sync",
+        "--disable-extensions",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-default-apps",
         "--disable-features=Translate,MediaRouter",
         "--window-size=1440,900",
     ]

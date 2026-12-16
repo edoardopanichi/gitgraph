@@ -125,7 +125,6 @@ def _env_float(name: str, default: float) -> float:
 
 
 def serve(args: argparse.Namespace, repo: str) -> int:
-    from .browser import can_use_launch_file, file_url, open_ui, write_launch_file
     from .server import GitGraphServer
 
     try:
@@ -157,6 +156,8 @@ def serve(args: argparse.Namespace, repo: str) -> int:
     if args.no_open:
         opened.set()
     else:
+        from .browser import can_use_launch_file, file_url, open_ui, write_launch_file
+
         tab_idle_s = server.lifetime.idle_s
 
         def as_tab() -> None:

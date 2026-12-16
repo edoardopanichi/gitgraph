@@ -298,3 +298,53 @@ def test_server_exits_when_no_window(repo):
     t.start()
     t.join(5)
     assert not t.is_alive()
+
+
+def test_warmed_history_is_single_use(repo, monkeypatch):
+    from gitgraph import gitdata
+
+    starts = []
+    started = threading.Event()
+    real = gitdata.start_log
+
+    def track_start(*args):
+        proc = real(*args)
+        starts.append(proc)
+        started.set()
+        return proc
+
+    monkeypatch.setattr(gitdata, "start_log", track_start)
+    server = GitGraphServer(str(repo.path), auto_exit=False, avatars=False)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        assert started.wait(5)
+        _, meta = get_json(server, "api/meta")
+        url = "api/log?initial=" + meta["signature"]
+        rows = parse_stream(request(server, url)[2])
+        assert {r[0] for r in rows} == set(repo.shas.values())
+        assert len(starts) == 1
+        latest = repo.commit("after the first load")
+        assert parse_stream(request(server, url)[2])[0][0] == latest
+        assert len(starts) == 2
+    finally:
+        server.shutdown()
+        thread.join(5)
+
+
+def test_warmed_history_respects_query(server):
+    _, meta = get_json(server, "api/meta")
+    url = "api/log?max=1&initial=" + meta["signature"]
+    assert len(parse_stream(request(server, url)[2])) == 1
+
+
+def test_warm_log_without_temp_storage(repo, monkeypatch):
+    from gitgraph import server as module
+
+    def no_storage():
+        raise OSError("no space")
+
+    monkeypatch.setattr(module.tempfile, "TemporaryFile", no_storage)
+    with GitGraphServer(str(repo.path), auto_exit=False, avatars=False) as srv:
+        srv._warm_log("sig", ["log"])
+        assert srv.take_first_log("sig", ["log"]) is None
