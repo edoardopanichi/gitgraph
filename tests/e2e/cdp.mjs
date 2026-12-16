@@ -72,6 +72,7 @@ const KEYS = { ArrowDown: 40, ArrowUp: 38, ArrowLeft: 37, ArrowRight: 39, Enter:
 await send('Page.enable');
 await send('Runtime.enable');
 await send('Log.enable');
+await send('Performance.enable');
 await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: plan.dpr || 1, mobile: false });
 await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: plan.dark ? 'dark' : 'light' }] });
 const t0 = Date.now();
@@ -92,6 +93,7 @@ try {
       if (s.name && !s.eval) results[s.name] = Date.now() - t0;
     }
     if (s.eval) results[s.name || s.eval.slice(0, 40)] = await evaluate(s.eval);
+    if (s.cdp) { const r = await send(s.cdp, s.params || {}); results[s.name || s.cdp] = r.result; }
     for (const kind of ['moveEval', 'clickEval']) {
       if (!s[kind]) continue;
       const xy = JSON.parse(await evaluate(s[kind]));
