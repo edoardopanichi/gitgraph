@@ -102,7 +102,8 @@ def proc_stats(pid: int):
 def make_repo(path: str, commits: int = 5000) -> None:
     """Deterministic history: a main line, 12 feature branches merged back, tags every 50 commits."""
     os.makedirs(path, exist_ok=True)
-    subprocess.run(["git", "init", "-q", "-b", "main", path], check=True)
+    subprocess.run(["git", "init", "-q", path], check=True)  # no -b: Apple git is 2.24
+    subprocess.run(["git", "-C", path, "symbolic-ref", "HEAD", "refs/heads/main"], check=True)
     lines = []
     mark = 0
     t = 1_700_000_000
