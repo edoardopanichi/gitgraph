@@ -233,15 +233,20 @@
   }
 
   function copyText(text) {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      return navigator.clipboard.writeText(text).then(function () { toast('Copied ' + text.slice(0, 12)); });
+    function fallback() {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { /* refused */ }
+      ta.remove();
+      toast(ok ? 'Copied ' + text.slice(0, 12) : 'Could not copy to the clipboard');
     }
-    var ta = document.createElement('textarea');
-    ta.value = text;
-    document.body.appendChild(ta);
-    ta.select();
-    try { document.execCommand('copy'); toast('Copied ' + text.slice(0, 12)); } catch (e) { /* ignore */ }
-    ta.remove();
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(function () { toast('Copied ' + text.slice(0, 12)); }, fallback);
+    }
+    fallback();
     return Promise.resolve();
   }
 
@@ -2195,6 +2200,8 @@
       try { window.parent.postMessage({ gitgraph: 'addtab', url: JSON.parse(ev.data).url }, '*'); } catch (e) { /* ignore */ }
     });
     es.addEventListener('open', function () {
+      // a new stream starts out "visible" on the server: say again if this page is hidden
+      if (!reportedVisible) { reportedVisible = true; reportVisibility(); }
       clearTimeout(lostTimer);
       lostTimer = 0;
       if (lostShown) { lostShown = false; toastEl.hidden = true; }

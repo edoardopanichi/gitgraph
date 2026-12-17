@@ -33,6 +33,7 @@
     tab.frame = document.createElement('iframe');
     tab.frame.className = 'frame';
     tab.frame.title = 'Repository';
+    tab.frame.allow = 'clipboard-write'; // other tabs are other origins (ports): Copy must still work
     tab.frame.src = url;
     tab.el = document.createElement('div');
     tab.el.className = 'tab';

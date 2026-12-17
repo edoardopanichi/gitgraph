@@ -458,3 +458,50 @@ def test_editor_command_is_resolved_on_windows(monkeypatch):
     monkeypatch.setenv("GITGRAPH_EDITOR", "git --version")
     ed = gitops._editor()
     assert os.path.isabs(ed[0]) and ed[1] == "--version"
+
+
+def test_rm_cached_of_an_ignored_file_is_never_committed_with_its_local_content(work):
+    work.git("rm", "-q", "--cached", "a.txt")
+    write(work, ".gitignore", "a.txt\n")
+    write(work, "a.txt", "local secret\n")
+    write(work, "b.txt", "other\n")
+    st = gitops.status(str(work.path))
+    assert files(st)["a.txt"].get("alsoUntracked") is True
+    seen = all_paths(work)
+    with pytest.raises(gitops.OpError, match="kept on disk"):
+        gitops.commit(str(work.path), ["a.txt", ".gitignore"], seen, "partial")
+    with pytest.raises(gitops.OpError, match="kept on disk"):
+        gitops.stash(str(work.path), seen, seen)
+    gitops.commit(str(work.path), seen, seen, "Ignore a.txt")
+    assert "a.txt" not in work.git("ls-files").split()
+
+
+@pytest.mark.skipif(not (os.name == "nt" or sys.platform == "darwin"), reason="case-insensitive file systems")
+def test_discard_swap_check_ignores_case(work):
+    import shutil
+    shutil.rmtree(str(work.path / "docs"))
+    write(work, "DOCS", "a file now\n")
+    seen = all_paths(work)
+    with pytest.raises(gitops.OpError, match="now a file"):
+        gitops.discard(str(work.path), ["docs/readme.md"], seen)
+    assert (work.path / "DOCS").exists()
+
+
+def test_discard_keeps_ignored_files_in_a_folder_that_replaced_a_file(work):
+    os.remove(str(work.path / "a.txt"))
+    write(work, ".gitignore", "*.env\n")
+    write(work, "a.txt/prod.env", "keep\n")
+    seen = all_paths(work)
+    with pytest.raises(gitops.OpError, match="now a folder"):
+        gitops.discard(str(work.path), ["a.txt"], seen)
+    assert (work.path / "a.txt" / "prod.env").exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows looks in the current folder")
+def test_programs_are_never_taken_from_the_current_folder(tmp_path, monkeypatch):
+    from gitgraph import gitdata
+    (tmp_path / "code.cmd").write_text("@echo off\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
+    found = gitdata.which("code")
+    assert found is None or os.path.dirname(os.path.abspath(found)) != str(tmp_path)

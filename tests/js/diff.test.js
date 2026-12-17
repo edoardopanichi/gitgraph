@@ -68,3 +68,11 @@ test('the changed part never splits an emoji', () => {
   assert.strictEqual(p, 2);
   assert.strictEqual(s, 2);
 });
+
+test('a type change (two diff sections) shows no header lines as content', () => {
+  const text = 'diff --git a/f b/f\ndeleted file mode 100644\n--- a/f\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n' +
+    'diff --git a/f b/f\nnew file mode 120000\n--- /dev/null\n+++ b/f\n@@ -0,0 +1 @@\n+target\n\\ No newline at end of file\n';
+  const hunks = Diff.parse(text);
+  assert.strictEqual(hunks.length, 2);
+  assert.ok(hunks.every(h => h.lines.every(l => !/^(iff|-- |\+\+ )/.test(l.text))));
+});

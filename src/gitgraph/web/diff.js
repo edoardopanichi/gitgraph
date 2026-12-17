@@ -30,6 +30,7 @@
         hunks.push(cur);
         continue;
       }
+      if (ln.indexOf('diff --git ') === 0) { cur = null; continue; } // a second section (type change)
       if (!cur) continue; // "diff --git", "index", "---", "+++" lines
       var t = ln.charAt(0);
       var body = ln.slice(1);

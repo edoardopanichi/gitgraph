@@ -54,7 +54,8 @@ def find_chromium() -> Optional[str]:
     """Path of a Chromium-family browser, honouring ``$GITGRAPH_BROWSER``."""
     override = os.environ.get("GITGRAPH_BROWSER")
     if override:
-        return override if os.path.exists(override) else shutil.which(override)
+        from .gitdata import which
+        return override if os.path.exists(override) else which(override)
     if sys.platform == "darwin":
         for root in ("/Applications", os.path.expanduser("~/Applications")):
             for app, exe in _MAC_APPS:

@@ -118,7 +118,11 @@ def _kill_tree(proc: "subprocess.Popen[bytes]") -> None:
             try:
                 proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
+                pass
+            try:  # whatever is left of the group (a hook that ignored SIGTERM)
                 os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
     except (OSError, subprocess.SubprocessError):
         proc.kill()
 
@@ -245,8 +249,9 @@ def parse_status_v2(data: bytes) -> Dict[str, object]:
     tracked = {f["path"]: f for f in files if not f["untracked"]}
     merged = []
     for f in files:
-        if f["untracked"] and f["path"] in tracked:
-            tracked[f["path"]]["alsoUntracked"] = True
+        key = str(f["path"]).rstrip("/")  # a nested repository is listed as "sub/"
+        if f["untracked"] and key in tracked:
+            tracked[key]["alsoUntracked"] = True
         else:
             merged.append(f)
     return {"branch": branch, "files": merged}
@@ -276,6 +281,11 @@ def status(repo: str) -> Dict[str, object]:
         folded = True
     branch = parsed["branch"]
     files = parsed["files"]
+    for f in files:  # type: ignore[union-attr]
+        # removed from the index (git rm --cached) but still on disk, ignored or not
+        if (not f["untracked"] and not f["conflict"] and str(f["xy"])[0] == "D"
+                and os.path.lexists(os.path.join(repo, str(f["path"])))):
+            f["alsoUntracked"] = True
     if branch["oid"] and files:  # type: ignore[index]
         rc, num, _ = run(repo, ["diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "HEAD", "--"],
                          timeout_s=60)
@@ -429,9 +439,10 @@ def stash(repo: str, selected: Sequence[str], seen: Sequence[str], message: str 
     title = (message or "").strip().split("\n", 1)[0][:200]
     if title:
         args += ["-m", title]
+    kept = [f["path"] for f in st["files"] if f.get("alsoUntracked")]  # type: ignore[union-attr]
+    if kept:  # its stash would not apply again (the file is in the way)
+        raise OpError("%s was removed from git but kept on disk: commit that first, then stash" % kept[0], 409)
     if not everything:
-        if any(f.get("alsoUntracked") for f in chosen):
-            raise OpError("a file removed from git but kept on disk can only be stashed with all files", 409)
         paths = [f["path"] for f in chosen]
         if not _fits(paths):
             raise OpError("too many files selected to stash at once on this system; select all, or fewer")
@@ -473,8 +484,8 @@ def discard(repo: str, selected: Sequence[str], seen: Sequence[str]) -> Dict[str
             continue
         try:
             os.remove(path)
-        except FileNotFoundError:
-            pass
+        except (FileNotFoundError, NotADirectoryError):
+            pass  # already gone with the folder git restored over it
         except OSError as exc:
             raise OpError("could not delete %s: %s" % (f["path"], exc.strerror), 409)
     msg = "Discarded %d file%s" % (len(chosen) - len(skipped), "" if len(chosen) - len(skipped) == 1 else "s")
@@ -483,23 +494,34 @@ def discard(repo: str, selected: Sequence[str], seen: Sequence[str]) -> Dict[str
     return {"ok": True, "message": msg}
 
 
+def _name_key(path: str) -> str:
+    # Windows and macOS file systems ignore case: "Dir" and "dir" are the same entry
+    return path.casefold() if os.name == "nt" or sys.platform == "darwin" else path
+
+
 def _refuse_swapped(repo: str, paths: Sequence[str], st: Dict[str, object], chosen: Set[str]) -> None:
     """Restoring a file where a folder now is (or under a path that is now a file)
-    would delete what is there: refuse unless all of that is selected too."""
-    others = [str(f["path"]) for f in st["files"] if str(f["path"]) not in chosen]  # type: ignore[union-attr]
+    would delete what is there: refuse unless all of it is selected too. Decided
+    from the disk, so ignored files count as well."""
+    picked = {_name_key(c) for c in chosen}
     for p in paths:
         full = os.path.join(repo, p)
         if os.path.isdir(full) and not os.path.islink(full):
-            inside = [o for o in others if o.startswith(p + "/")]
-            if inside:
-                raise OpError("%s is now a folder with other changes (%s): select those too, or leave %s"
-                              % (p, inside[0], p), 409)
+            seen = 0
+            for top, dirs, names in os.walk(full):
+                for name in names + [d for d in dirs if os.path.islink(os.path.join(top, d))]:
+                    seen += 1
+                    rel = os.path.relpath(os.path.join(top, name), repo).replace(os.sep, "/")
+                    if seen > 10000 or _name_key(rel) not in picked:
+                        raise OpError("%s is now a folder holding other files (%s): select those too, or "
+                                      "leave %s" % (p, rel, p), 409)
         parts = p.split("/")
         for k in range(1, len(parts)):
             anc = "/".join(parts[:k])
-            if os.path.lexists(os.path.join(repo, anc)) and not os.path.isdir(os.path.join(repo, anc)):
-                if anc in others:
-                    raise OpError("%s is now a file (%s): select it too, or leave %s" % (anc, anc, p), 409)
+            ap = os.path.join(repo, anc)
+            if os.path.islink(ap) or (os.path.lexists(ap) and not os.path.isdir(ap)):
+                if _name_key(anc) not in picked:
+                    raise OpError("%s is now a file or link: select it too, or leave %s" % (anc, p), 409)
                 break
 
 
@@ -670,9 +692,9 @@ def _editor() -> Optional[List[str]]:
         cmd = [t[1:-1] if len(t) > 1 and t[0] == t[-1] == '"' else t for t in shlex.split(custom, posix=False)]
         if cmd:
             # CreateProcess finds neither code.cmd from "code" nor anything without its extension
-            cmd[0] = _vscode_exe(shutil.which(cmd[0]) or cmd[0])
+            cmd[0] = _vscode_exe(gitdata.which(cmd[0]) or cmd[0])
         return cmd
-    code = shutil.which("code")
+    code = gitdata.which("code")
     return [_vscode_exe(code)] if code else None
 
 

@@ -55,9 +55,43 @@ def _env() -> Dict[str, str]:
     return env
 
 
+def which(name: str) -> Optional[str]:
+    """``shutil.which`` that never returns a program from the current folder.
+
+    On Windows a bare name is looked up in the current folder first (Python before
+    3.12 always does it), so ``cd repo && gitgraph`` could run a git.exe or code.cmd
+    that the repository ships. Only the PATH folders count here.
+    """
+    import shutil
+    if os.name != "nt" or os.path.dirname(name):
+        return shutil.which(name)
+    here = os.path.normcase(os.path.abspath(os.getcwd()))
+    exts = [""] if os.path.splitext(name)[1] else \
+        [e for e in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        folder = folder.strip('"')
+        if not folder or os.path.normcase(os.path.abspath(folder)) == here:
+            continue
+        for ext in exts:
+            path = os.path.join(folder, name + ext)
+            if os.path.isfile(path):
+                return path
+    return None
+
+
+_GIT_EXE: List[str] = []
+
+
+def git_exe() -> str:
+    """git's full path on Windows (see ``which``); plain "git" elsewhere."""
+    if not _GIT_EXE:
+        _GIT_EXE.append((which("git") or "git") if os.name == "nt" else "git")
+    return _GIT_EXE[0]
+
+
 def git_cmd(repo: str, args: Sequence[str]) -> List[str]:
     """Return the argv for running ``git args`` inside ``repo``."""
-    return ["git", "-C", repo, *_GIT_CONFIG, *args]
+    return [git_exe(), "-C", repo, *_GIT_CONFIG, *args]
 
 
 def run_git(repo: str, args: Sequence[str], timeout_s: float = 30.0, stdin: Optional[bytes] = None) -> bytes:

@@ -308,17 +308,18 @@ def serve(args: argparse.Namespace, repo: str) -> int:
             nonlocal app_url
             if mode != "app" or os.environ.get("GITGRAPH_NO_JOIN"):
                 return False
-            server.joining = True  # meanwhile, refuse to take others as tabs
+            # until this is settled, refuse to take others as tabs: this server has no window
+            server.joining = True
             try:
                 if not try_join(server.launch_url + "?tab=1"):
                     return False
+                deadline = time.monotonic() + _env_float("GITGRAPH_JOIN_TIMEOUT", 8.0)
+                while time.monotonic() < deadline:
+                    if server.lifetime.ever_connected:
+                        return True
+                    time.sleep(0.05)
             finally:
                 server.joining = False
-            deadline = time.monotonic() + _env_float("GITGRAPH_JOIN_TIMEOUT", 8.0)
-            while time.monotonic() < deadline:
-                if server.lifetime.ever_connected:
-                    return True
-                time.sleep(0.05)
             # The other window did not take it in time: open our own, and make sure a
             # late delivery of the old link cannot add a second copy anywhere.
             server.fresh_launch_url()
@@ -382,6 +383,9 @@ def _safe_console() -> None:
 
 def main(argv: Optional[List[str]] = None) -> int:
     _safe_console()
+    if os.name == "nt":
+        # programs started by name must never come from the current folder (a repository)
+        os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
     prog = os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else "gitgraph"
     prog = os.path.splitext(prog)[0]  # gitgraph.exe on Windows
     if prog not in ("gitgraph", "git-graph"):
