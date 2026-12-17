@@ -523,15 +523,29 @@ def _hand_over_posix(argv: List[str], profile: str, cwd: str) -> bool:
     path = os.path.join(profile, "SingletonSocket")
     if not os.path.exists(path):  # follows the link to the socket: gone when the browser is
         return False
+    # Chromium links the profile's entry to a socket in a short temporary folder: connect
+    # there, since the profile path may be longer than a socket address allows (104 bytes
+    # on macOS)
+    if os.path.islink(path):
+        path = os.path.join(os.path.dirname(path), os.readlink(path))
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(5.0)
         sock.connect(path)
         sock.sendall(b"\0".join([b"START", os.fsencode(cwd)] + [os.fsencode(a) for a in argv]))
-        sock.shutdown(socket.SHUT_WR)
+        # From here on the browser may already have opened the window: starting it again
+        # would add a second one, so only a clear refusal counts as failure (open_ui still
+        # starts the browser if no page connects).
         reply = b""
-        while len(reply) < 16:
-            part = sock.recv(16)
-            if not part:
-                break
-            reply += part
-    return reply.startswith(b"ACK")
+        try:
+            sock.shutdown(socket.SHUT_WR)  # the browser may have answered and closed already
+        except OSError:
+            pass
+        try:
+            while len(reply) < 16:
+                part = sock.recv(16)
+                if not part:
+                    break
+                reply += part
+        except OSError:
+            pass
+    return not reply or reply.startswith(b"ACK")

@@ -178,37 +178,45 @@ def test_hand_over_needs_a_running_browser(tmp_path):
 
 @pytest.mark.skipif(os.name == "nt", reason="Chromium's singleton socket is used on Linux and macOS")
 def test_hand_over_speaks_the_singleton_socket(tmp_path):
+    import shutil
     import socket
+    import tempfile
     import threading
 
-    import shutil
-    import tempfile
-
-    profile = tmp_path / "profile"
-    profile.mkdir()
-    # like Chromium: the socket sits in a short folder (macOS allows 104 bytes), linked from the profile
+    # the profile path may be longer than a socket address allows (104 bytes on macOS): like
+    # Chromium, the socket sits in a short folder, linked from the profile
+    profile = tmp_path / ("p" * 120) / "profile"
+    profile.mkdir(parents=True)
     short = tempfile.mkdtemp(dir="/tmp")
-    os.symlink(os.path.join(short, "s"), str(profile / "SingletonSocket"))
-    got = []
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
-        server.bind(os.path.join(short, "s"))
-        server.listen(1)
+    try:
+        os.symlink(os.path.join(short, "s"), str(profile / "SingletonSocket"))
+        for reply, close_first, accepted in ((b"ACK", False, True), (b"ACK", True, True),
+                                             (b"SHUTDOWN", False, False)):
+            got = []
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+                server.bind(os.path.join(short, "s"))
+                server.listen(1)
 
-        def answer():
-            conn, _ = server.accept()
-            with conn:
-                data = b""
-                while True:
-                    part = conn.recv(4096)
-                    if not part:
-                        break
-                    data += part
-                got.append(data)
-                conn.sendall(b"ACK")
+                def answer():
+                    conn, _ = server.accept()
+                    with conn:
+                        data = b""
+                        if close_first:  # Chromium answers and closes as soon as it has the message
+                            data = conn.recv(4096)
+                        else:
+                            while True:
+                                part = conn.recv(4096)
+                                if not part:
+                                    break
+                                data += part
+                        got.append(data)
+                        conn.sendall(reply)
 
-        thread = threading.Thread(target=answer)
-        thread.start()
-        assert appwindow.hand_over(["chromium", "--app=http://x/"], str(profile), "/work")
-        thread.join(5)
-    shutil.rmtree(short, ignore_errors=True)
-    assert got == [b"START\0/work\0chromium\0--app=http://x/"]
+                thread = threading.Thread(target=answer)
+                thread.start()
+                assert appwindow.hand_over(["chromium", "--app=http://x/"], str(profile), "/work") is accepted
+                thread.join(5)
+            os.unlink(os.path.join(short, "s"))
+            assert got == [b"START\0/work\0chromium\0--app=http://x/"]
+    finally:
+        shutil.rmtree(short, ignore_errors=True)
