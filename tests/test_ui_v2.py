@@ -402,7 +402,9 @@ def test_window_shell_tabs_and_closing(project, tmp_path, fresh_prefs):
 
         def kill_second_once_its_tab_is_open():
             out["line"] = proc.stdout.readline().decode().strip()
-            time.sleep(1.5)
+            # the page must see both tabs (with the second one's title) before this; slow
+            # runners need more than a second or two, and the next step waits for the kill
+            time.sleep(6.0)
             proc.kill()
 
         killer = threading.Thread(target=kill_second_once_its_tab_is_open, daemon=True)
