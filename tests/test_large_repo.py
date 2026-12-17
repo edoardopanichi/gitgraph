@@ -83,13 +83,13 @@ def test_large_history_every_feature(big_server, big_repo, theme):
         audit("tooltip"), shot("large-%s-2-tooltip" % theme),
         # jump deep into history and open the details panel there
         {"eval": "__gitgraph.select(45000, {center: true, open: true}); 1"},
-        {"until": "!document.getElementById('details').hidden && !/Loading/.test(document.querySelector('.files').textContent)",
+        {"until": "!document.getElementById('details').hidden && document.querySelector('.files').dataset.filesReady",
          "timeout": 60000},
         {"wait": 300},
         {"eval": "__gitgraph.state.first <= 45000 && 45000 <= __gitgraph.state.first + 40", "name": "deepVisible"},
         {"eval": "(function () { var d = __gitgraph.dot(45000), r = document.getElementById('graphbody').getBoundingClientRect();"
                  " return d[0] >= r.left && d[0] <= r.right; })()", "name": "deepDotInView"},
-        {"eval": "document.querySelectorAll('.files li').length", "name": "files"},
+        {"eval": "document.querySelectorAll('.files .trow').length", "name": "files"},
         audit("deep-details"), shot("large-%s-3-deep-details" % theme),
         {"key": "Escape"}, {"wait": 200},
         # keyboard: next commit, first parent
@@ -105,14 +105,14 @@ def test_large_history_every_feature(big_server, big_repo, theme):
         {"eval": "__gitgraph.openPicker(); 1"}, {"wait": 200},
         audit("picker"), shot("large-%s-5-picker" % theme),
         {"type": "v2.40.0"}, {"wait": 300},
-        {"eval": "Array.prototype.some.call(document.querySelectorAll('.pick-item .pick-name'),"
+        {"eval": "Array.prototype.some.call(document.querySelectorAll('.pk-list .ref-row .ref-name'),"
                  " function (x) { return x.textContent === 'v2.40.0'; })", "name": "tagScope"},
-        {"clickEval": "(function () { var it = Array.prototype.find.call(document.querySelectorAll('.pick-item'),"
-                      " function (x) { return x.querySelector('.pick-name').textContent === 'v2.40.0'; });"
+        {"clickEval": "(function () { var it = Array.prototype.find.call(document.querySelectorAll('.pk-list .ref-row'),"
+                      " function (x) { return x.querySelector('.ref-name').textContent === 'v2.40.0'; });"
                       " var r = (it || document.body).getBoundingClientRect();"
                       " return JSON.stringify(it ? [r.left + 20, r.top + r.height / 2] : [5, 5]); })()"},
         {"wait": 400},
-        {"eval": "document.getElementById('scope-label').textContent", "name": "tagLabel"},
+        {"eval": "document.getElementById('picker-label').textContent", "name": "tagLabel"},
         {"until": DONE, "timeout": 60000},
         {"eval": "__gitgraph.data().n", "name": "tagN"},
         audit("tag-scope"), shot("large-%s-5-tag-scope" % theme),

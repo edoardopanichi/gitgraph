@@ -16,13 +16,14 @@ import secrets
 import select
 import socket
 import socketserver
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, gitdata
+from . import __version__, gitdata, gitops
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 STATIC = {
@@ -32,11 +33,21 @@ STATIC = {
     "layout.js": ("layout.js", "text/javascript; charset=utf-8"),
     "style.css": ("style.css", "text/css; charset=utf-8"),
     "favicon.svg": ("favicon.svg", "image/svg+xml"),
+    "shell.html": ("shell.html", "text/html; charset=utf-8"),
+    "shell.js": ("shell.js", "text/javascript; charset=utf-8"),
+    "tree.js": ("tree.js", "text/javascript; charset=utf-8"),
+    "diff.js": ("diff.js", "text/javascript; charset=utf-8"),
+    "ui.js": ("ui.js", "text/javascript; charset=utf-8"),
 }
+# Pages may be shown inside the window shell of another gitgraph (another port),
+# and the shell embeds them: frames are allowed between loopback origins only.
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'"
+    "img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; "
+    "frame-src http://127.0.0.1:*; frame-ancestors http://127.0.0.1:*"
 )
+JOIN_URL_RE = re.compile(r"^http://127\.0\.0\.1:\d{1,5}/open/[A-Za-z0-9_-]{8,64}\?tab=1$")
+MAX_BODY = 1 << 20
 
 
 class Lifetime:
@@ -64,16 +75,27 @@ class Lifetime:
         self._byes: Set[str] = set()  # pages that announced they are leaving
         self._last_page: Optional[str] = None
         self._last_announced = False
+        self._pages: Dict[str, int] = {}  # connected page id -> open event streams
 
     def connect(self, page: str = "") -> None:
         with self._lock:
             self.clients += 1
             self.ever_connected = True
+            self._pages[page] = self._pages.get(page, 0) + 1
+
+    def connected_pages(self) -> Set[str]:
+        with self._lock:
+            return set(self._pages)
 
     def disconnect(self, page: str = "") -> None:
         with self._lock:
             self.clients -= 1
             self._since = time.monotonic()
+            left = self._pages.get(page, 0) - 1
+            if left > 0:  # the page still has another stream (a reconnect overlapping)
+                self._pages[page] = left
+                return
+            self._pages.pop(page, None)
             self._last_page = page
             self._last_announced = page in self._byes
             self._byes.discard(page)
@@ -109,23 +131,55 @@ class Lifetime:
             return now - self._since >= limit
 
 
+def _join_timeout_s() -> float:
+    """How long a launch waits for an open window to take it as a tab (GITGRAPH_JOIN_TIMEOUT)."""
+    try:
+        return max(0.5, float(os.environ.get("GITGRAPH_JOIN_TIMEOUT", "8")))
+    except ValueError:
+        return 8.0
+
+
 class Broadcaster:
     """Fan-out of server-sent events to every open page."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._subs: List["queue.Queue[str]"] = []
+        self._framed: List["queue.Queue[str]"] = []
+        # for pages inside the window shell, until one connects: (time, message)
+        self._pending: List[Tuple[float, str]] = []
+        # a joining gitgraph gives up after its join timeout and spends its link:
+        # an older request would only add a dead tab
+        self.pending_ttl_s = _join_timeout_s()
 
-    def subscribe(self) -> "queue.Queue[str]":
+    def subscribe(self, framed: bool = False) -> "queue.Queue[str]":
         q: "queue.Queue[str]" = queue.Queue()
         with self._lock:
             self._subs.append(q)
+            if framed:
+                self._framed.append(q)
+                now = time.monotonic()
+                for t, msg in self._pending:
+                    if now - t < self.pending_ttl_s:
+                        q.put(msg)
+                self._pending = []
         return q
 
     def unsubscribe(self, q: "queue.Queue[str]") -> None:
         with self._lock:
             if q in self._subs:
                 self._subs.remove(q)
+            if q in self._framed:
+                self._framed.remove(q)
+
+    def publish_to_shell(self, event: str, data: str) -> None:
+        """Send to one page inside the window shell, or keep it until such a page connects."""
+        msg = "event: %s\ndata: %s\n\n" % (event, data)
+        with self._lock:
+            if self._framed:
+                self._framed[-1].put(msg)
+            elif len(self._pending) < 20:
+                self._pending.append((time.monotonic(), msg))
 
     def publish(self, event: str, data: str) -> None:
         msg = "event: %s\ndata: %s\n\n" % (event, data)
@@ -146,10 +200,48 @@ class RepoWatcher(threading.Thread):
         # computed on first use (by the start-up warm-up), not here: on Windows
         # each git call costs ~60 ms and the browser should start right away
         self.signature: Optional[str] = None
+        self._shallow_path: Optional[str] = None
+        self._poll_lock = threading.Lock()
         self._stop_event = threading.Event()
+        # pages that are not on screen (another tab of the window, a minimized
+        # window): when every open page is hidden, nobody needs the polling
+        self.hidden_pages: Set[str] = set()
+        self._visibility_seq: Dict[str, int] = {}
+        self._hidden_lock = threading.Lock()
+
+    def set_visible(self, page: str, visible: bool, seq: Optional[int] = None) -> None:
+        with self._hidden_lock:
+            if seq is not None:  # reports can arrive out of order: keep the newest
+                if seq <= self._visibility_seq.get(page, -1):
+                    return
+                if len(self._visibility_seq) > 256:
+                    self._visibility_seq.clear()
+                self._visibility_seq[page] = seq
+            if visible:
+                self.hidden_pages.discard(page)
+            elif len(self.hidden_pages) < 64 and page in self.lifetime.connected_pages():
+                # a page that already disconnected must not count as hidden for ever
+                self.hidden_pages.add(page)
+
+    def idle(self) -> bool:
+        if self.lifetime.clients <= 0:
+            return True
+        connected = self.lifetime.connected_pages()
+        with self._hidden_lock:
+            self.hidden_pages &= connected
+            return bool(connected) and connected <= self.hidden_pages
 
     def stop(self) -> None:
         self._stop_event.set()
+
+    def _poll(self) -> str:
+        if self._shallow_path is None:
+            try:
+                self._shallow_path = gitdata.shallow_file(self.repo)
+            except gitdata.GitError:
+                # A transient failure must not permanently disable shallow checks.
+                pass
+        return gitdata.repo_signature(self.repo, self._shallow_path)
 
     def current(self) -> str:
         """Signature matching the repository right now.
@@ -157,28 +249,20 @@ class RepoWatcher(threading.Thread):
         With no page connected the poller is idle and its value may be old;
         refreshing it then cannot hide a change from anybody.
         """
-        return self.current_state()[0]
-
-    def current_state(self) -> Tuple[str, Optional[Dict[str, Optional[str]]]]:
-        """``(signature, head)`` as :meth:`current`; ``head`` is the HEAD read together
-        with a freshly taken signature, or None when the poller's value was used."""
-        sig = self.signature
-        if sig is None or self.lifetime.clients <= 0:
-            sig, head = gitdata.repo_state(self.repo)
-            self.signature = sig
-            return sig, head
-        return sig, None
+        with self._poll_lock:
+            if self.signature is None or self.lifetime.clients <= 0:
+                self.signature = self._poll()
+            return self.signature
 
     def run(self) -> None:
         while not self._stop_event.wait(self.interval_s):
-            if self.lifetime.clients <= 0:
+            if self.idle():
                 continue
-            sig = gitdata.repo_signature(self.repo)
-            if self.signature is None:
-                self.signature = sig  # nobody has seen a value yet: nothing to announce
-            elif sig != self.signature:
-                self.signature = sig
-                self.events.publish("refs", sig)
+            with self._poll_lock:
+                previous = self.signature
+                self.signature = self._poll()
+                if previous is not None and self.signature != previous:
+                    self.events.publish("refs", self.signature)
 
 
 class GitGraphServer(ThreadingHTTPServer):
@@ -221,6 +305,22 @@ class GitGraphServer(ThreadingHTTPServer):
         self._known_refs: FrozenSet[str] = frozenset()  # full ref names from the last list_refs
         self._first_meta_done = threading.Event()
         self._warming = False
+        # Window sharing: a later gitgraph adds its page as a tab to this server's
+        # window after proving it read our window file (see cli.try_join).
+        self.app_mode = False
+        self.window_file: Optional[str] = None
+        self.join_secret = secrets.token_urlsafe(24)
+        # set while this gitgraph itself asks another window to take it as a tab: two
+        # launches at the same moment must not wait on each other
+        self.joining = False
+        self._challenges: Dict[str, float] = {}
+        self._join_lock = threading.Lock()
+        # Signal before locking so read-ahead stops even for a slow history.
+        # The second event lets the worker dispose of an unclaimed stream.
+        self._first_log = None
+        self._log_lock = threading.Lock()
+        self._log_requested = threading.Event()
+        self._log_decided = threading.Event()
 
     def server_bind(self) -> None:
         # HTTPServer.server_bind calls socket.getfqdn(), a reverse DNS lookup
@@ -242,16 +342,17 @@ class GitGraphServer(ThreadingHTTPServer):
                     self._avatar_ready = True
         return self._avatar_service
 
-    def meta(self) -> Dict[str, object]:
+    def meta(self, signature: Optional[str] = None) -> Dict[str, object]:
         """What ``api/meta`` returns. The signature is taken first: a change after
         it is then announced to the page, never missed."""
-        signature, head = self.watcher.current_state()
-        refs = self.list_refs()
+        signature = signature or self.watcher.current()
+        refs, head = gitdata.refs_and_head(self.repo)
+        self._known_refs = frozenset(r.full for r in refs)  # for api/log?ref= checks
         return {
             "version": __version__,
             "repo": _repo_name(self.repo),
             "path": self.repo,
-            "head": head if head is not None else gitdata.head_info(self.repo),
+            "head": head,
             "refs": [r.to_json() for r in refs],
             "defaults": self.defaults,
             "signature": signature,
@@ -272,20 +373,78 @@ class GitGraphServer(ThreadingHTTPServer):
         return all(r in self._known_refs for r in wanted)
 
     def warm_up(self) -> None:
-        """Prepare the first page's ``api/meta`` while the browser starts (seconds on
-        a cold start); about ten git calls that would otherwise delay the graph."""
+        """Start the default walk after taking the watcher baseline, before metadata."""
+        started = time.monotonic()
         try:
-            self._first_meta = (time.monotonic(), self.meta())
+            signature = self.watcher.current()
+            opts = self.defaults
+            if opts["scope"] != "head":
+                args = gitdata.log_args(order=opts["order"], scope=opts["scope"], remotes=opts["remotes"],
+                                        tags=opts["tags"], max_count=opts["maxCount"])
+                threading.Thread(target=self._warm_log, args=(signature, args), daemon=True).start()
+            self._first_meta = (started, self.meta(signature))
         except Exception:  # noqa: BLE001 - the request computes it again and reports the error
             self._first_meta = None
         finally:
             self._first_meta_done.set()
 
+    def _warm_log(self, signature: str, args: List[str]) -> None:
+        """Read ahead while the browser opens. A private, auto-deleted file caps
+        memory use. Stop at 16 MiB and let the pipe apply back-pressure as usual.
+        Only the first page with the corresponding metadata may claim this walk.
+        """
+        deadline = time.monotonic() + 10
+        proc = reader = prefix = None
+        published = False
+        try:
+            with self._log_lock:
+                if self._log_requested.is_set():
+                    return
+                prefix = tempfile.TemporaryFile()
+                proc = gitdata.start_log(self.repo, args)
+                reader = _PipeReader(proc.stdout.fileno())
+                eof = False
+                while (not self._log_requested.is_set() and time.monotonic() < deadline
+                       and prefix.tell() < (16 << 20)):
+                    chunk = reader.read(0.05)
+                    if chunk is None:
+                        continue
+                    if not chunk:
+                        eof = True
+                        break
+                    prefix.write(chunk)
+                prefix.seek(0)
+                self._first_log = (signature, args, proc, reader, prefix, eof)
+                published = True
+            self._log_decided.wait(max(0, deadline - time.monotonic()))
+        except OSError:
+            pass  # temporary storage or git unavailable: the request starts a fresh walk
+        finally:
+            with self._log_lock:
+                claimed = published and self._first_log is None
+                self._first_log = None
+            if not claimed:
+                if proc is not None:
+                    _close_log(proc, reader)
+                if prefix is not None:
+                    prefix.close()
+
+    def take_first_log(self, signature: str, args: List[str]):
+        self._log_requested.set()
+        with self._log_lock:
+            self._log_decided.set()
+            prepared = self._first_log
+            if prepared is None or prepared[:2] != (signature, args):
+                return None
+            self._first_log = None
+            return prepared[2:]
+
     def take_first_meta(self, max_age_s: float = 10.0) -> Optional[Dict[str, object]]:
         """The warmed-up meta, once, if still fresh (else None: compute it now)."""
         if not self._warming or not self._first_meta_done.wait(15.0):
             return None
-        prepared, self._first_meta = self._first_meta, None
+        with self._launch_lock:
+            prepared, self._first_meta = self._first_meta, None
         if prepared is None or time.monotonic() - prepared[0] > max_age_s:
             return None
         return prepared[1]
@@ -352,9 +511,51 @@ class GitGraphServer(ThreadingHTTPServer):
         try:
             self.serve_forever(poll_interval=0.25)
         finally:
+            self._log_requested.set()
+            self._log_decided.set()
             self.watcher.stop()
             self.forget_launch_file()
+            self.forget_window_file()
             self.server_close()
+
+    def forget_window_file(self) -> None:
+        path, self.window_file = self.window_file, None
+        if path:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    def join_hello(self, nonce: str) -> Dict[str, str]:
+        """First join step: prove we know the secret, hand out a one-time challenge."""
+        from .browser import join_mac
+        proof = join_mac(self.join_secret, "hello", nonce)
+        challenge = secrets.token_urlsafe(18)
+        now = time.monotonic()
+        with self._join_lock:
+            self._challenges = {c: t for c, t in self._challenges.items() if now - t < 30}
+            if len(self._challenges) < 50:
+                self._challenges[challenge] = now
+        return {"proof": proof, "challenge": challenge, "version": __version__}
+
+    def join_tab(self, challenge: str, auth: str, url: str) -> bool:
+        """Second join step: the caller answers the challenge; its page is added as a tab."""
+        with self._join_lock:
+            issued = self._challenges.pop(challenge, None)
+        if self.joining:
+            return False
+        if issued is None or time.monotonic() - issued > 30:
+            return False
+        from .browser import join_mac
+        # a different label than hello's proof, and bound to the url: hello cannot be
+        # used to sign a tab request
+        want = join_mac(self.join_secret, "tab", challenge, url)
+        if not hmac.compare_digest(want.encode(), auth.encode("utf-8", "replace")):
+            return False
+        if not JOIN_URL_RE.fullmatch(url):
+            return False
+        self.events.publish_to_shell("addtab", json.dumps({"url": url}))
+        return True
 
 
 _PAGE_RE = re.compile(r"^[A-Za-z0-9]{1,32}$")
@@ -362,7 +563,7 @@ _PAGE_RE = re.compile(r"^[A-Za-z0-9]{1,32}$")
 
 def _page_id(q: Dict[str, List[str]]) -> str:
     value = (q.get("page") or [""])[-1]
-    return value if _PAGE_RE.match(value) else ""
+    return value if _PAGE_RE.fullmatch(value) else ""
 
 
 def _client_gone(sock: socket.socket) -> bool:
@@ -419,12 +620,25 @@ class _PipeReader:
         self._closed.set()
 
 
+def _close_log(proc, reader: Optional[_PipeReader]) -> None:
+    if reader is not None:
+        reader.close()
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait()
+    proc.stdout.close()
+
+
 def _repo_name(path: str) -> str:
     trimmed = path.rstrip("/\\")
     name = os.path.basename(trimmed)
     if name == ".git":  # started from inside a work tree's .git directory
         name = os.path.basename(os.path.dirname(trimmed))
     return name or path
+
+
+def _arg(q: Dict[str, List[str]], key: str) -> str:
+    return (q.get(key) or [""])[-1]
 
 
 def _flag(q: Dict[str, List[str]], key: str, default: bool) -> bool:
@@ -489,7 +703,15 @@ class Handler(BaseHTTPRequestHandler):
         if parts.path.startswith("/open/"):
             if srv.redeem_launch_code(parts.path[len("/open/"):]):
                 self.send_response(302)
-                self.send_header("Location", "/%s/" % srv.token)
+                tab = "tab=1" in parts.query.split("&")
+                # an app window shows the tab shell; a tab of the shell shows the graph
+                if tab:
+                    target = "?framed=1"
+                elif srv.app_mode:
+                    target = "shell.html"
+                else:  # e.g. --screenshot passes its page options along
+                    target = ("?" + parts.query) if parts.query else ""
+                self.send_header("Location", "/%s/%s" % (srv.token, target))
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Referrer-Policy", "no-referrer")
                 self.end_headers()
@@ -519,10 +741,21 @@ class Handler(BaseHTTPRequestHandler):
                 self._avatar(q)
             elif route == "api/events":
                 self._events()
+            elif route == "api/status":
+                self._json(gitops.status(srv.repo))
+            elif route == "api/diff":
+                self._json(gitops.commit_diff(srv.repo, _arg(q, "sha"), _arg(q, "path"), _arg(q, "from") or None))
+            elif route == "api/wdiff":
+                self._json(gitops.worktree_diff(srv.repo, _arg(q, "path")))
+            elif route == "api/prefs":
+                from .browser import load_prefs
+                self._json(load_prefs())
             else:
                 self._error(404, "not found")
         except ValueError as exc:
             self._error(400, str(exc))
+        except gitops.OpError as exc:
+            self._error(exc.status, str(exc))
         except gitdata.GitError as exc:
             self._error(500, str(exc))
         except ConnectionError:  # broken pipe / reset / aborted (Windows)
@@ -534,11 +767,120 @@ class Handler(BaseHTTPRequestHandler):
             self._error(403, "forbidden host")
             return
         parts = urlsplit(self.path)
-        if parts.path != "/%s/api/bye" % srv.token:
+        if parts.path in ("/join/hello", "/join/tab"):
+            self._join(parts.path)
+            return
+        prefix = "/%s/" % srv.token
+        if not parts.path.startswith(prefix):
             self._error(404, "not found")
             return
-        srv.lifetime.bye(_page_id(parse_qs(parts.query)))
-        self._send(204, b"", "text/plain")
+        route = parts.path[len(prefix):]
+        if route == "api/bye":  # a beacon: plain text, no body
+            srv.lifetime.bye(_page_id(parse_qs(parts.query)))
+            self._send(204, b"", "text/plain")
+            return
+        if route not in ("api/git", "api/prefs", "api/visibility"):
+            self._error(404, "not found")
+            return
+        # Writes: only from our own page (exact Origin) and only as JSON, which
+        # a cross-site form or a no-cors fetch cannot send.
+        origin = self.headers.get("Origin", "")
+        if origin not in ("http://%s" % h for h in srv.allowed_hosts):
+            self._error(403, "forbidden origin")
+            return
+        if not self.headers.get("Content-Type", "").startswith("application/json"):
+            self._error(415, "expected JSON")
+            return
+        srv.lifetime.touch()
+        try:
+            body = self._read_json()
+            if route == "api/prefs":
+                from .browser import save_prefs
+                self._json(save_prefs(body))
+            elif route == "api/visibility":
+                page = str(body.get("page") or "")
+                if not _PAGE_RE.fullmatch(page):
+                    raise ValueError("bad page id")
+                seq = body.get("seq")
+                srv.watcher.set_visible(page, bool(body.get("visible")),
+                                        seq if isinstance(seq, int) and not isinstance(seq, bool) else None)
+                self._send(204, b"", "text/plain")
+            else:
+                self._git(body)
+        except ValueError as exc:
+            self._error(400, str(exc))
+        except gitops.OpError as exc:
+            self._error(exc.status, str(exc))
+        except gitdata.GitError as exc:
+            self._error(500, str(exc))
+        except ConnectionError:
+            pass
+
+    def _read_json(self) -> Dict[str, object]:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            raise ValueError("bad length") from None
+        if length <= 0 or length > MAX_BODY:
+            raise ValueError("bad length")
+        try:
+            body = json.loads(self.rfile.read(length).decode("utf-8", "surrogatepass"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise ValueError("bad JSON") from None
+        if not isinstance(body, dict):
+            raise ValueError("bad JSON")
+        return body
+
+    def _git(self, body: Dict[str, object]) -> None:
+        srv = self.server
+        op = body.get("op")
+        sel = body.get("selected") or []
+        seen = body.get("seen") or []
+        if op == "open":
+            self._json(gitops.open_file(srv.repo, str(body.get("path") or "")))
+            return
+        lock = gitops.repo_lock(srv.repo)
+        if not lock.acquire(blocking=False):
+            raise gitops.OpError("another git operation is still running", 409)
+        try:
+            if op == "commit":
+                result = gitops.commit(srv.repo, sel, seen, str(body.get("message") or ""))  # type: ignore[arg-type]
+            elif op == "push":
+                result = gitops.push(srv.repo)
+            elif op == "fetch":
+                result = gitops.fetch(srv.repo)
+            elif op == "stash":
+                result = gitops.stash(srv.repo, sel, seen, str(body.get("message") or ""))  # type: ignore[arg-type]
+            elif op == "discard":
+                result = gitops.discard(srv.repo, sel, seen)  # type: ignore[arg-type]
+            elif op == "checkout":
+                ref = body.get("ref")
+                sha = body.get("sha")
+                result = gitops.checkout(srv.repo, ref if isinstance(ref, str) else None,
+                                         sha if isinstance(sha, str) else None)
+            else:
+                raise ValueError("unknown operation")
+        finally:
+            lock.release()
+        self._json(result)
+
+    def _join(self, path: str) -> None:
+        srv = self.server
+        # only another gitgraph process calls this, never a page
+        if self.headers.get("Origin") or not srv.app_mode:
+            self._error(403, "forbidden")
+            return
+        try:
+            body = self._read_json()
+        except ValueError as exc:
+            self._error(400, str(exc))
+            return
+        if path == "/join/hello":
+            self._json(srv.join_hello(str(body.get("nonce") or "")[:200]))
+        elif srv.join_tab(str(body.get("challenge") or ""), str(body.get("auth") or ""), str(body.get("url") or "")):
+            self._send(204, b"", "text/plain")
+        else:
+            self._error(403, "join refused")
 
     def _meta(self) -> None:
         srv = self.server
@@ -571,20 +913,31 @@ class Handler(BaseHTTPRequestHandler):
             self._headers(200, "text/plain; charset=utf-8")
             self.wfile.write(b"\x1eEND\t0\n")
             return
-        try:
-            proc = gitdata.start_log(srv.repo, args)
-        except OSError as exc:
-            raise gitdata.GitError("cannot run git: %s" % exc) from exc
-        assert proc.stdout is not None
-        fd = proc.stdout.fileno()
+        signature = (q.get("initial") or [""])[-1]
+        prepared = srv.take_first_log(signature, args) if signature else None
+        if prepared:
+            proc, reader, prefix, eof = prepared
+        else:
+            try:
+                proc = gitdata.start_log(srv.repo, args)
+            except OSError as exc:
+                raise gitdata.GitError("cannot run git: %s" % exc) from exc
+            reader = prefix = None
+            eof = False
         sock = self.connection
-        reader: Optional[_PipeReader] = None
         try:
             self._headers(200, "text/plain; charset=utf-8")
+            if prefix is not None:
+                while True:
+                    data = prefix.read(1 << 16)
+                    if not data:
+                        break
+                    self.wfile.write(data)
             # Notice a client that went away even while git is still walking
             # history and has not written anything yet (then git is killed).
-            reader = _PipeReader(fd)
-            while True:
+            if reader is None:
+                reader = _PipeReader(proc.stdout.fileno())
+            while not eof:
                 chunk = reader.read(1.0)
                 if chunk is None:  # nothing from git yet
                     if _client_gone(sock):
@@ -596,12 +949,9 @@ class Handler(BaseHTTPRequestHandler):
             rc = proc.wait()
             self.wfile.write(b"\x1eEND\t%d\n" % rc)
         finally:
-            if reader is not None:
-                reader.close()
-            if proc.poll() is None:
-                proc.kill()
-            proc.wait()
-            proc.stdout.close()
+            _close_log(proc, reader)
+            if prefix is not None:
+                prefix.close()
 
     def _commit(self, q: Dict[str, List[str]]) -> None:
         sha = (q.get("sha") or [""])[-1]
@@ -631,8 +981,9 @@ class Handler(BaseHTTPRequestHandler):
     def _events(self) -> None:
         srv = self.server
         self._headers(200, "text/event-stream")
-        sub = srv.events.subscribe()
-        page = _page_id(parse_qs(urlsplit(self.path).query))
+        qs = parse_qs(urlsplit(self.path).query)
+        sub = srv.events.subscribe(framed=_flag(qs, "framed", False))
+        page = _page_id(qs)
         srv.lifetime.connect(page)
         sock: socket.socket = self.connection
         last_ping = time.monotonic()
@@ -661,4 +1012,5 @@ class Handler(BaseHTTPRequestHandler):
             return
         finally:
             srv.events.unsubscribe(sub)
+            srv.watcher.set_visible(page, True)
             srv.lifetime.disconnect(page)

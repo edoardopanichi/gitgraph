@@ -3,6 +3,8 @@ browser is Chromium-based, else a tab."""
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import functools
 import html
 import json
@@ -15,7 +17,7 @@ import sys
 import threading
 import time
 import webbrowser
-from typing import Callable, List, NamedTuple, Optional, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 _MAC_APPS = (
     ("Google Chrome", "Google Chrome"),
@@ -63,6 +65,9 @@ _WIN_CHROMIUM_EXES = ("chrome.exe", "msedge.exe", "brave.exe", "vivaldi.exe")
 
 
 def cache_dir() -> str:
+    override = os.environ.get("GITGRAPH_CACHE_DIR")
+    if override:
+        return override
     if sys.platform == "darwin":
         base = os.path.expanduser("~/Library/Caches")
     elif os.name == "nt":
@@ -76,7 +81,8 @@ def find_chromium() -> Optional[str]:
     """Path of a Chromium-family browser, honouring ``$GITGRAPH_BROWSER``."""
     override = os.environ.get("GITGRAPH_BROWSER")
     if override:
-        return override if os.path.exists(override) else shutil.which(override)
+        from .gitdata import which
+        return override if os.path.exists(override) else which(override)
     if sys.platform == "darwin":
         for root in ("/Applications", os.path.expanduser("~/Applications")):
             for app, exe in _MAC_APPS:
@@ -322,6 +328,9 @@ def file_url(path: str) -> str:
 
 def app_window_argv(exe: str, url: str) -> List[str]:
     profile = os.path.join(cache_dir(), "browser-profile")
+    # The window opens maximized (macOS ignores --start-maximized: there the size is
+    # given, and the shell page enlarges the window to the screen).
+    size = ["--window-size=1440,900"] if sys.platform == "darwin" else ["--start-maximized"]
     return [
         exe,
         "--app=" + url,
@@ -329,9 +338,89 @@ def app_window_argv(exe: str, url: str) -> List[str]:
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-sync",
+        "--disable-extensions",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-default-apps",
         "--disable-features=Translate,MediaRouter",
-        "--window-size=1440,900",
-    ]
+    ] + size
+
+
+# ---------------------------------------------------------------- preferences
+# graphW: the graph column width the user dragged (None: automatic)
+_PREF_VALUES = {"theme": ("light", "dark", None), "diffMode": ("inline", "split"),
+                "graphW": (None,) + tuple(range(40, 4001))}
+
+
+def _pref_ok(key: object, value: object) -> bool:
+    # bool is an int: True must not pass as a width
+    return key in _PREF_VALUES and not isinstance(value, bool) and value in _PREF_VALUES[key]  # type: ignore[index]
+
+
+def load_prefs() -> Dict[str, object]:
+    """Settings shared by every gitgraph window and tab (theme, diff layout)."""
+    try:
+        with open(os.path.join(cache_dir(), "prefs.json"), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if _pref_ok(k, v)}
+
+
+def save_prefs(update: Dict[str, object]) -> Dict[str, object]:
+    """Merge ``update`` into the saved settings (atomically: several servers may write)."""
+    prefs = load_prefs()
+    for k, v in update.items():
+        if not _pref_ok(k, v):
+            raise ValueError("bad preference: %s" % k)
+        prefs[k] = v
+    folder = cache_dir()
+    os.makedirs(folder, exist_ok=True)
+    tmp = os.path.join(folder, "prefs.%s.tmp" % secrets.token_hex(4))
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(prefs, fh)
+    os.replace(tmp, os.path.join(folder, "prefs.json"))
+    return prefs
+
+
+# ---------------------------------------------------------------- shared window
+def window_dir() -> str:
+    return os.path.join(cache_dir(), "window")
+
+
+def write_window_file(port: int, secret: str, version: str) -> str:
+    """Announce that this server's page lives in an app window that accepts more tabs (0600)."""
+    folder = window_dir()
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    path = os.path.join(folder, "%d-%d.json" % (os.getpid(), port))
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump({"pid": os.getpid(), "port": port, "secret": secret, "version": version}, fh)
+    return path
+
+
+def window_entries() -> List[Tuple[str, Dict[str, object]]]:
+    """Window files of other gitgraph processes, newest first."""
+    folder = window_dir()
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return []
+    out = []
+    for name in names:
+        path = os.path.join(folder, name)
+        if not name.endswith(".json") or name.startswith("%d-" % os.getpid()):
+            continue
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            out.append((os.path.getmtime(path), path, data))
+        except (OSError, ValueError):
+            continue
+    out.sort(key=lambda e: -e[0])
+    return [(p, d) for _, p, d in out if isinstance(d, dict)]
 
 
 def _fallback_if_it_fails(proc: "subprocess.Popen[bytes]", url: str,
@@ -349,6 +438,11 @@ def _fallback_if_it_fails(proc: "subprocess.Popen[bytes]", url: str,
             url = on_fallback() or url
         if not webbrowser.open(url):
             sys.stderr.write("gitgraph: the browser failed to start; open %s yourself\n" % url)
+
+
+def _child_env() -> Dict[str, str]:
+    from .gitdata import child_env
+    return child_env()
 
 
 def open_ui(url: str, mode: str = "app", on_fallback: Optional[Callable[[], Optional[str]]] = None,
@@ -375,6 +469,7 @@ def open_ui(url: str, mode: str = "app", on_fallback: Optional[Callable[[], Opti
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
+                    env=_child_env(),
                     **kwargs,
                 )
             except OSError:
@@ -385,3 +480,9 @@ def open_ui(url: str, mode: str = "app", on_fallback: Optional[Callable[[], Opti
     if webbrowser.open(url):
         return "tab", "browser tab"
     return "none", "no browser found - open the URL yourself"
+
+
+def join_mac(secret: str, label: str, *parts: str) -> str:
+    """HMAC for the window-join handshake; the label keeps each step's MACs apart."""
+    msg = "\n".join((label,) + parts).encode("utf-8", "replace")
+    return hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()

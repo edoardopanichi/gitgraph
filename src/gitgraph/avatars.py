@@ -29,7 +29,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import threading
@@ -110,7 +109,7 @@ def _github_token() -> Optional[str]:
     for var in ("GITHUB_TOKEN", "GH_TOKEN"):
         if os.environ.get(var):
             return os.environ[var]
-    gh = shutil.which("gh")
+    gh = gitdata.which("gh")
     if not gh:
         return None
     try:
@@ -139,7 +138,7 @@ def _gitlab_token(api_host: str) -> Optional[str]:
         for var in _GITLAB_TOKEN_VARS:
             if os.environ.get(var):
                 return os.environ[var]
-    glab = shutil.which("glab")
+    glab = gitdata.which("glab")
     if not glab:
         return None
     # without the variables, glab would report them for any --host

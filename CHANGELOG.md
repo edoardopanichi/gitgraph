@@ -3,6 +3,30 @@
 Each release bumps `__version__`, which is what lets `pipx upgrade gitgraph` install it, and is
 tagged `vX.Y.Z` on `main`.
 
+## 2.0.0
+
+- **Commit & Push panel** (`Shift+C`): every kind of change listed as a folder tree, all
+  selected by default; one message box (first paragraph = title); Commit & Push, Commit &
+  Publish (`push -u` for a branch without upstream), Push N, Publish, Commit, Stash, Discard.
+- **Diffs**: click a file (commit details or commit panel) for its diff, inline or side by
+  side; open a file in its editor or default app.
+- **Checkout** from the branch/tag picker (now searchable, with All / Branches / Tags), from a
+  label menu in the graph, or from the commit details; git's reason is shown when it refuses.
+- **Fetch** button with the time of the last fetch.
+- **Tabs**: a second gitgraph joins the open window as a tab; a killed gitgraph closes its tab,
+  and the window with its last tab. Settings (theme, diff mode, graph width) are shared.
+- Labels: tags are never hidden behind "+N"; several branches on a commit form one stacked
+  label with a count and a hover list.
+- Fixes: the window opens maximized on Windows and Linux; clicking a commit no longer shifts
+  the graph sideways; a killed server no longer leaves a dead window.
+- Faster: on Windows git/git is fully loaded in 1.5 s instead of 3.1 s, the page in 0.5 s
+  instead of 2.1 s, commit details in 0.43 s instead of 0.87 s; on macOS a 5000-commit history
+  loads in 0.2 s instead of 0.46 s. Idle git processes drop from 117-160 to about 39 per
+  minute, and to none while every window is hidden (see TESTING.md).
+- Safer: programs are never started from the folder gitgraph runs in (Windows), and
+  `python -m gitgraph` / `--detach` never import Python files from it.
+- `--screenshot FILE` (with `--size`, `--theme`) saves a PNG without a display.
+- Requires git 2.24 or newer for the new git operations (unchanged minimum).
 ## 1.2.0
 
 - **Branch picker**: the branch filter is a list you can search. Press `b` (or click it) and

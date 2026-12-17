@@ -85,6 +85,29 @@ def make_program(folder: Path, name: str, python_code: str) -> Path:
     return exe
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _private_cache(tmp_path_factory):
+    """Settings, window files and launch files go to a throwaway folder, never the user's."""
+    old = os.environ.get("GITGRAPH_CACHE_DIR")
+    os.environ["GITGRAPH_CACHE_DIR"] = str(tmp_path_factory.mktemp("gitgraph-cache"))
+    yield
+    if old is None:
+        os.environ.pop("GITGRAPH_CACHE_DIR", None)
+    else:
+        os.environ["GITGRAPH_CACHE_DIR"] = old
+
+
+@pytest.fixture
+def fresh_prefs():
+    """No saved settings (theme, diff layout, graph width) for this test."""
+    path = os.path.join(os.environ["GITGRAPH_CACHE_DIR"], "prefs.json")
+    if os.path.exists(path):
+        os.remove(path)
+    yield path
+    if os.path.exists(path):
+        os.remove(path)
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Repo:
     """main with a merged feature branch, an open branch, tags and a fake remote."""

@@ -14,7 +14,11 @@
   var MAX_SCROLL_PX = numParam('maxscroll', 15000000); // browsers cap element heights; beyond this we scale
   var EAGER_ROWS = numParam('eager', 200000); // stream eagerly up to here, then only when scrolled near the end
   var PREFETCH_ROWS = numParam('prefetch', 20000);
-  // how many ref pills fit next to a subject, by width of the rows column
+  // framed: a tab of the window shell (shell.js); shot: a headless screenshot
+  var FRAMED = params.get('framed') === '1' && window.parent !== window;
+  var SHOT = params.get('shot') === '1';
+  var UI = window.GitGraphUI;
+  var ICON_UI = UI.ICON;
 
   var PALETTE = {
     light: ['#e5484d', '#12a594', '#d6409f', '#3e63dd', '#f76b15', '#8e4ec6', '#30a46c', '#0090ff', '#c2881b', '#ab4aba'],
@@ -35,16 +39,11 @@
   var splitter = $('splitter');
   var tooltip = $('tooltip');
   var details = $('details');
+  var mainEl = $('main');
   var detailsBody = $('details-body');
   var searchInput = $('search');
   var searchCount = $('search-count');
-  var picker = $('picker');
-  var scopeBtn = $('scope');
-  var scopeLabel = $('scope-label');
-  var scopePop = $('scope-pop');
-  var scopeFind = $('scope-find');
-  var scopeQuick = $('scope-quick');
-  var scopeList = $('scope-list');
+  var scopeSel = $('scope');
   var statsEl = $('stats');
   var loadingEl = $('loading');
   var emptyEl = $('empty');
@@ -127,7 +126,7 @@
   var avatarActive = 0;
   var avatarTries = new Map(); // lower-case email -> lookups that the host could not answer
   function avatarFor(email, sha) {
-    if (!S.meta || !S.meta.avatars || !email) return null;
+    if (!S.meta || !S.meta.avatars || !email || SHOT) return null;
     var key = email.toLowerCase();
     var v = avatarCache.get(key);
     if (v === undefined) {
@@ -207,49 +206,108 @@
     toast.t = setTimeout(function () { toastEl.hidden = true; }, ms || 1800);
   }
 
-  function fetchJSON(url) {
-    return fetch(url).then(function (r) {
+  function fetchJSON(url, init) {
+    return fetch(url, init).then(function (r) {
+      if (r.status === 204) return null;
       return r.json().then(function (body) {
-        if (!r.ok) throw new Error(body && body.error || ('HTTP ' + r.status));
+        if (!r.ok) {
+          var err = new Error(body && body.error || ('HTTP ' + r.status));
+          err.status = r.status;
+          throw err;
+        }
         return body;
+      }, function () {
+        var err = new Error('HTTP ' + r.status);
+        err.status = r.status;
+        throw err;
       });
     });
   }
+  function postJSON(url, body) {
+    return fetchJSON(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  }
+  function gitOp(op, body) {
+    var b = { op: op };
+    Object.keys(body || {}).forEach(function (k) { b[k] = body[k]; });
+    return postJSON('api/git', b);
+  }
 
-  function copyText(text) {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      return navigator.clipboard.writeText(text).then(function () { toast('Copied ' + text.slice(0, 12)); });
+  // resolves true when the text reached the clipboard; quiet: no toast of its own
+  function copyText(text, quiet) {
+    function fallback() {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { /* refused */ }
+      ta.remove();
+      if (!quiet) toast(ok ? 'Copied ' + text.slice(0, 12) : 'Could not copy to the clipboard');
+      return ok;
     }
-    var ta = document.createElement('textarea');
-    ta.value = text;
-    document.body.appendChild(ta);
-    ta.select();
-    try { document.execCommand('copy'); toast('Copied ' + text.slice(0, 12)); } catch (e) { /* ignore */ }
-    ta.remove();
-    return Promise.resolve();
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(function () {
+        if (!quiet) toast('Copied ' + text.slice(0, 12));
+        return true;
+      }, fallback);
+    }
+    return Promise.resolve(fallback());
   }
 
   // ---------------------------------------------------------------- theme
+  var canvasStyle;
   function applyTheme(theme) {
+    if (theme === S.theme && document.documentElement.getAttribute('data-theme') === theme) return;
     S.theme = theme;
     document.documentElement.setAttribute('data-theme', theme);
     S.palette = PALETTE[theme];
+    var cs = getComputedStyle(document.documentElement);
+    var family = getComputedStyle(document.body).fontFamily;
+    canvasStyle = {
+      bg: cs.getPropertyValue('--bg').trim(),
+      selected: cs.getPropertyValue('--bg-select').trim(),
+      hover: cs.getPropertyValue('--bg-hover').trim(),
+      match: cs.getPropertyValue('--bg-match').trim(),
+      gutter: cs.getPropertyValue('--gutter-bg').trim(),
+      day: cs.getPropertyValue('--gutter-fg').trim(),
+      month: cs.getPropertyValue('--gutter-month').trim(),
+      dayFont: '11.5px ' + family,
+      monthFont: '600 11.5px ' + family,
+    };
     invalidateRows();
     schedule();
   }
-  var savedTheme = storageGet('gitgraph.theme');
+  // Settings live on the server (one file for every gitgraph window and tab:
+  // each tab is its own origin, so localStorage is not shared and not kept).
+  var prefs = { theme: null, diffMode: 'inline', graphW: null };
   var mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
-  applyTheme(savedTheme || (mq && mq.matches ? 'dark' : 'light'));
+  function systemTheme() { return mq && mq.matches ? 'dark' : 'light'; }
+  var forcedTheme = params.get('theme'); // --screenshot --theme
+  if (forcedTheme !== 'light' && forcedTheme !== 'dark') forcedTheme = null;
+  applyTheme(forcedTheme || storageGet('gitgraph.theme') || systemTheme());
+  function applyPrefs(p) {
+    prefs.theme = p.theme === 'light' || p.theme === 'dark' ? p.theme : null;
+    if (p.diffMode === 'inline' || p.diffMode === 'split') prefs.diffMode = p.diffMode;
+    prefs.graphW = p.graphW > 0 ? p.graphW : null;
+    applyTheme(forcedTheme || prefs.theme || systemTheme());
+    storageSet('gitgraph.theme', S.theme); // avoids a flash of the wrong theme on reload
+    if (!dragging) S.userGraphW = prefs.graphW;
+    schedule();
+  }
+  function savePrefs(update) {
+    Object.keys(update).forEach(function (k) { prefs[k] = update[k]; });
+    if (SHOT) return;
+    postJSON('api/prefs', update).catch(function () { /* kept for this page only */ });
+    if (FRAMED) window.parent.postMessage({ gitgraph: 'prefs', prefs: prefs }, '*');
+  }
   if (mq && mq.addEventListener) {
-    mq.addEventListener('change', function (e) { if (!storageGet('gitgraph.theme')) applyTheme(e.matches ? 'dark' : 'light'); });
+    mq.addEventListener('change', function () { if (!prefs.theme && !forcedTheme) applyTheme(systemTheme()); });
   }
   $('theme').addEventListener('click', function () {
     var next = S.theme === 'dark' ? 'light' : 'dark';
-    storageSet('gitgraph.theme', next);
     applyTheme(next);
+    savePrefs({ theme: next });
   });
-  var savedW = parseInt(storageGet('gitgraph.graphW') || '', 10);
-  if (savedW > 0) S.userGraphW = savedW;
 
   // ------------------------------------------------------------- loading
   // D is the dataset on screen. A reload builds a new one in the background
@@ -277,29 +335,51 @@
     }
     p.push('remotes=' + (o.remotes ? 1 : 0), 'tags=' + (o.tags ? 1 : 0));
     if (S.meta && S.meta.defaults.maxCount) p.push('max=' + S.meta.defaults.maxCount);
+    if (gen === 1 && S.meta) p.push('initial=' + S.meta.signature);
     return 'api/log?' + p.join('&');
   }
 
-  function ingestLine(d, line) {
-    if (line.charCodeAt(0) === 0x1e) { // trailer "\x1eEND\t<rc>"
-      var rc = parseInt(line.split('\t')[1], 10);
+  // Decode only the individual fields. Slicing a decoded chunk can pin
+  // tens of kilobytes for one string, often as UTF-16 for a single accent.
+  var fieldDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+  function field(bytes, start, end) {
+    return fieldDecoder.decode(bytes.subarray(start, end));
+  }
+
+  function intern(people, value) {
+    var known = people.get(value);
+    if (known !== undefined) return known;
+    people.set(value, value);
+    return value;
+  }
+
+  var fieldEnds = new Uint32Array(6);
+  function ingestLine(d, bytes, start, end, people) {
+    if (bytes[start] === 0x1e) { // trailer "\x1eEND\t<rc>"
+      var rc = parseInt(field(bytes, start, end).split('\t')[1], 10);
       d.ended = true;
       if (rc) d.error = 'git log exited with code ' + rc;
       return;
     }
-    var f = line.split('\x1f');
-    if (f.length < 7) return;
-    var sha = f[0];
-    var parents = f[1] ? f[1].split(' ') : [];
+    var line = bytes.subarray(start, end);
+    var ends = fieldEnds, pos = -1;
+    for (var i = 0; i < ends.length; i++) {
+      pos = line.indexOf(0x1f, pos + 1);
+      if (pos < 0) return;
+      ends[i] = pos;
+    }
+    var sha = d.layout.canonicalSha(field(line, 0, ends[0]));
+    var parent = field(line, ends[0] + 1, ends[1]);
+    var parents = !parent ? [] : parent.indexOf(' ') < 0 ? [parent] : parent.split(' ');
     var row = d.layout.add(sha, parents);
     if (row !== d.n) return; // duplicate
     d.shas.push(sha);
     d.parents.push(parents);
-    d.ct.push(+f[2]);
-    d.at.push(+f[3]);
-    d.author.push(f[4]);
-    d.email.push(f[5]);
-    d.subj.push(f.length > 7 ? f.slice(6).join('\x1f') : f[6]);
+    d.ct.push(+field(line, ends[1] + 1, ends[2]));
+    d.at.push(+field(line, ends[2] + 1, ends[3]));
+    d.author.push(intern(people, field(line, ends[3] + 1, ends[4])));
+    d.email.push(intern(people, field(line, ends[4] + 1, ends[5])));
+    d.subj.push(field(line, ends[5] + 1, line.length)); // subject may contain more separators
     d.n++;
     if (S.meta && sha === S.meta.head.sha) d.headRow = row;
     if (S.query && d.matchQuery === S.query) testMatch(d, row);
@@ -387,14 +467,25 @@
     fetch(logUrl(), controller ? { signal: controller.signal } : {}).then(function (res) {
       if (!res.ok) return res.json().then(function (b) { throw new Error(b.error || ('HTTP ' + res.status)); });
       var reader = res.body.getReader();
-      var decoder = new TextDecoder('utf-8');
-      var buf = '';
-      var lastPaint = 0;
+      var people = new Map(), tail = new Uint8Array(512), tailLength = 0;
+      // Preserve split UTF-8 characters and avoid recopying a very long
+      // subject on every read. Complete lines are decoded in place.
+      function appendTail(part) {
+        var size = tailLength + part.length;
+        if (size > tail.length) {
+          var next = new Uint8Array(Math.max(size, tail.length * 2));
+          next.set(tail);
+          tail = next;
+        }
+        tail.set(part, tailLength);
+        tailLength = size;
+      }
+      var lastPaint = -Infinity;
       function finish() {
         if (myGen !== gen) return;
-        buf += decoder.decode();
-        if (buf) ingestLine(nd, buf);
-        buf = '';
+        if (tailLength) ingestLine(nd, tail, 0, tailLength, people);
+        people.clear();
+        tail = null;
         S.loading = false;
         nd.done = true;
         nd.loadMs = performance.now() - S.loadStart;
@@ -403,34 +494,6 @@
         if (!swapped) swap();
         loadingEl.hidden = true;
         afterChunk();
-      }
-      // Lines of plain ASCII are decoded together, every other line on its own. A string
-      // with one non-ASCII character takes two bytes per character, and the fields kept
-      // from a line keep the whole decoded string alive: decoding each read (64 KiB) at
-      // once would hold the history at two bytes per character (+13 MB on git/git).
-      function feed(bytes) {
-        var n = bytes.length, start = 0, p = 0;
-        while (p < n) {
-          var e = bytes.indexOf(10, p);
-          if (e < 0) e = n;
-          var alone = p === 0 && buf !== ''; // the rest of a line begun in the previous read
-          for (var i = p; !alone && i < e; i++) if (bytes[i] > 127) alone = true;
-          if (alone) {
-            if (p > start) feedText(bytes.subarray(start, p));
-            start = Math.min(e + 1, n);
-            feedText(bytes.subarray(p, start));
-          }
-          p = e + 1;
-        }
-        if (start < n) feedText(bytes.subarray(start, n));
-      }
-      function feedText(part) {
-        buf += decoder.decode(part, { stream: true });
-        var nl = buf.lastIndexOf('\n');
-        if (nl < 0) return;
-        var lines = buf.slice(0, nl).split('\n');
-        buf = buf.slice(nl + 1);
-        for (var i = 0; i < lines.length; i++) if (lines[i]) ingestLine(nd, lines[i]);
       }
       function pump() {
         if (myGen !== gen) return;
@@ -445,10 +508,24 @@
         reader.read().then(function (r) {
           if (myGen !== gen) { reader.cancel().catch(function () {}); return; }
           if (r.done) { finish(); return; }
-          feed(r.value);
+          var bytes = r.value;
+          var start = 0, nl;
+          if (tailLength) {
+            nl = bytes.indexOf(10);
+            if (nl < 0) { appendTail(bytes); pump(); return; }
+            appendTail(bytes.subarray(0, nl));
+            ingestLine(nd, tail, 0, tailLength, people);
+            tailLength = 0;
+            start = nl + 1;
+          }
+          while ((nl = bytes.indexOf(10, start)) !== -1) {
+            if (nl > start) ingestLine(nd, bytes, start, nl, people);
+            start = nl + 1;
+          }
+          if (start < bytes.length) appendTail(bytes.subarray(start));
           if (!swapped && ready()) swap();
           var now = performance.now();
-          if (swapped && (now - lastPaint > 60 || nd.n < 400)) { lastPaint = now; afterChunk(); }
+          if (swapped && nd.n && now - lastPaint > 60) { lastPaint = now; afterChunk(); }
           pump();
         }, fail);
       }
@@ -569,8 +646,10 @@
   function graphLeft() { return GUTTER_W + S.refsW; }
   function computeRefsW() {
     if (!S.labelNatural) { S.refsW = 0; return; }
-    var cap = Math.max(110, Math.min(300, Math.round(S.vw * 0.26)));
-    S.refsW = Math.max(90, Math.min(cap, S.labelNatural));
+    var cap = Math.max(110, Math.min(300, Math.round(mainEl.clientWidth * 0.26)));
+    // never so narrow that a tag name or a short branch name gets cut
+    var least = Math.min(S.labelLeast || 0, Math.round(mainEl.clientWidth * 0.45));
+    S.refsW = Math.max(90, least, Math.min(cap, S.labelNatural));
   }
   function computePane() {
     computeRefsW();
@@ -625,20 +704,18 @@
       canvas.style.width = w + 'px';
       canvas.style.height = h + 'px';
     }
-    var cs = getComputedStyle(document.documentElement);
-    var bg = cs.getPropertyValue('--bg').trim();
+    var cs = canvasStyle;
+    var bg = cs.bg;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = cs.getPropertyValue('--gutter-bg').trim();
+    ctx.fillStyle = cs.gutter;
     ctx.fillRect(0, 0, GUTTER_W, h);
     if (!D.n) return;
 
     var first = S.first, last = lastVisibleRow();
     // row backgrounds inside the graph area (they continue the DOM rows)
-    var selBg = cs.getPropertyValue('--bg-select').trim();
-    var hovBg = cs.getPropertyValue('--bg-hover').trim();
-    var matchBg = cs.getPropertyValue('--bg-match').trim();
+    var selBg = cs.selected, hovBg = cs.hover, matchBg = cs.match;
     for (var r = first; r <= last; r++) {
       var fill = r === S.selected ? selBg : (D.matchFlag[r] ? matchBg : (r === S.hoverRow ? hovBg : null));
       if (fill) { ctx.fillStyle = fill; ctx.fillRect(GUTTER_W, r * ROW_H - S.top, S.refsW + S.paneW, ROW_H); }
@@ -656,9 +733,10 @@
     drawGutter(first, last, cs);
   }
 
+  var edgePaths = [];
   function drawEdges(first, last, h) {
     var L = D.layout;
-    var paths = [];
+    var paths = edgePaths;
     var pal = S.palette;
     var bend = ROW_H * 0.6;
     var lo = -ROW_H * 2, hi = h + ROW_H * 2;
@@ -685,7 +763,7 @@
       var color = L.eColor[e];
       var p = paths[color] || (paths[color] = new Path2D());
       var x1 = X(c1), y1 = Y(r1), xl = X(lane);
-      if (r2 >= 0 && r2 === r1 + 1) { curve(p, x1, y1, X(c2), Y(r2)); return; }
+      if (r2 === r1 + 1 && (lane !== c1 || lane !== c2)) { curve(p, x1, y1, X(c2), Y(r2)); return; }
       var vs = y1;
       if (c1 !== lane) { curve(p, x1, y1, xl, Y(r1 + 1)); vs = Y(r1 + 1); }
       if (r2 < 0) { line(p, xl, vs, openEnd); return; }
@@ -702,6 +780,7 @@
       if (!paths[c]) continue;
       ctx.strokeStyle = pal[c % pal.length];
       ctx.stroke(paths[c]);
+      paths[c] = null;
     }
   }
 
@@ -709,6 +788,7 @@
     var L = D.layout, pal = S.palette;
     for (var r = first; r <= last; r++) {
       var x = X(L.col[r]), y = Y(r);
+      if (x + 10 < graphLeft() || x - 10 > graphLeft() + S.paneW) continue;
       var color = pal[L.color[r] % pal.length];
       var merge = D.parents[r].length > 1;
       var big = r === S.hoverDot || r === S.selected;
@@ -756,14 +836,27 @@
   function drawOverflowFades(bg, h) {
     var maxX = graphContentW() - S.paneW;
     var w = 18;
-    if (S.graphX > 0) fade(graphLeft(), graphLeft() + w);
-    if (S.graphX < maxX - 1) fade(graphLeft() + S.paneW, graphLeft() + S.paneW - w);
+    if (maxX <= 0) return;
+    var left = graphLeft(), right = left + S.paneW;
+    if (canvasStyle.left !== left || canvasStyle.right !== right) {
+      canvasStyle.left = left;
+      canvasStyle.right = right;
+      canvasStyle.leftFade = fade(left, left + w);
+      canvasStyle.rightFade = fade(right, right - w);
+    }
+    if (S.graphX > 0) {
+      ctx.fillStyle = canvasStyle.leftFade;
+      ctx.fillRect(left, 0, w, h);
+    }
+    if (S.graphX < maxX - 1) {
+      ctx.fillStyle = canvasStyle.rightFade;
+      ctx.fillRect(right - w, 0, w, h);
+    }
     function fade(from, to) {
       var g = ctx.createLinearGradient(from, 0, to, 0);
       g.addColorStop(0, bg);
       g.addColorStop(1, transparentOf(bg));
-      ctx.fillStyle = g;
-      ctx.fillRect(Math.min(from, to), 0, w, h);
+      return g;
     }
   }
 
@@ -772,6 +865,7 @@
     if (!S.refsW) return;
     var x0 = graphLeft();
     ctx.lineWidth = 1.5;
+    ctx.globalAlpha = 0.75;
     for (var r = first; r <= last; r++) {
       if (!S.labelWidths.has(D.shas[r])) continue;
       var x1 = X(D.layout.col[r]) - 8, y = Y(r);
@@ -779,7 +873,6 @@
       var color = S.palette[D.layout.color[r] % S.palette.length];
       ctx.strokeStyle = color;
       ctx.fillStyle = color;
-      ctx.globalAlpha = 0.75;
       ctx.beginPath();
       ctx.moveTo(x0, y);
       ctx.lineTo(x1 - 4, y);
@@ -790,35 +883,34 @@
       ctx.lineTo(x1 - 5, y + 3.5);
       ctx.closePath();
       ctx.fill();
-      ctx.globalAlpha = 1;
     }
+    ctx.globalAlpha = 1;
   }
 
+  var gutterDate = new Date(0);
   function drawGutter(first, last, cs) {
-    var fg = cs.getPropertyValue('--gutter-fg').trim();
-    var monthFg = cs.getPropertyValue('--gutter-month').trim();
+    var d = gutterDate;
     ctx.textBaseline = 'middle';
     var prevKey = -1, prevMonth = -1;
     if (first > 0) {
-      var pd = new Date(D.ct[first - 1] * 1000);
-      prevKey = pd.getFullYear() * 10000 + pd.getMonth() * 100 + pd.getDate();
-      prevMonth = pd.getFullYear() * 100 + pd.getMonth();
+      d.setTime(D.ct[first - 1] * 1000);
+      prevKey = d.getFullYear() * 10000 + d.getMonth() * 100 + d.getDate();
     }
     for (var r = first; r <= last; r++) {
-      var d = new Date(D.ct[r] * 1000);
+      d.setTime(D.ct[r] * 1000);
       var y = Y(r);
       var key = d.getFullYear() * 10000 + d.getMonth() * 100 + d.getDate();
       var month = d.getFullYear() * 100 + d.getMonth();
       if (month !== prevMonth || r === first) {
-        ctx.font = '600 11.5px ' + getComputedStyle(document.body).fontFamily;
-        ctx.fillStyle = monthFg;
+        ctx.font = cs.monthFont;
+        ctx.fillStyle = cs.month;
         ctx.textAlign = 'left';
         var label = MONTHS[d.getMonth()] + (d.getFullYear() !== thisYear ? " '" + String(d.getFullYear()).slice(2) : '');
         ctx.fillText(label, 10, Math.max(y, ROW_H / 2));
       }
       if (key !== prevKey) {
-        ctx.font = '11.5px ' + getComputedStyle(document.body).fontFamily;
-        ctx.fillStyle = fg;
+        ctx.font = cs.dayFont;
+        ctx.fillStyle = cs.day;
         ctx.textAlign = 'right';
         ctx.fillText(String(d.getDate()), GUTTER_W - 10, y);
       }
@@ -848,7 +940,7 @@
     var refs = labelRefs(sha);
     var head = S.meta && S.meta.head;
     var items = [];
-    if (head && head.sha === sha && !head.ref) items.push({ type: 'detached', name: 'HEAD', title: 'Detached HEAD' });
+    if (head && head.sha === sha && !head.ref) items.push({ type: 'detached', name: 'HEAD', title: 'Detached HEAD', sha: sha });
     if (!refs || !refs.length) return items;
     var used = {};
     refs.forEach(function (ref) {
@@ -859,78 +951,260 @@
       synced.forEach(function (r) { used[r.full] = true; });
       var current = head && head.ref === ref.full;
       items.push({
-        type: 'head', name: ref.name, current: current, synced: synced.length > 0,
+        type: 'head', name: ref.name, full: ref.full, current: current, synced: synced.length > 0,
         title: 'Branch ' + ref.name + (current ? ' (checked out)' : '') +
           (synced.length ? '\nSame commit on ' + synced.map(function (r) { return r.name; }).join(', ') : '\nNot on any remote at this commit'),
       });
     });
     refs.forEach(function (ref) {
-      if (ref.kind === 'remote' && !used[ref.full]) items.push({ type: 'remote', name: ref.name, title: 'Remote branch ' + ref.name });
+      if (ref.kind === 'remote' && !used[ref.full]) items.push({ type: 'remote', name: ref.name, full: ref.full, title: 'Remote branch ' + ref.name });
     });
     refs.forEach(function (ref) {
-      if (ref.kind === 'tag') items.push({ type: 'tag', name: ref.name, title: 'Tag ' + ref.name });
+      if (ref.kind === 'tag') items.push({ type: 'tag', name: ref.name, full: ref.full, title: 'Tag ' + ref.name });
     });
     return items;
   }
 
-  function pillHtml(item, color) {
-    var cls = 'pill ' + item.type + (item.current ? ' current' : '');
+  // branches (and a detached HEAD) form one group, tags the other. The branch
+  // a stacked pill shows: the checked-out one, then main/master/develop, then the shortest.
+  var MAIN_NAMES = { main: 1, master: 1, trunk: 1, develop: 2, development: 2 };
+  function branchRank(i) {
+    if (i.type === 'detached' || i.current) return 0;
+    var bare = i.type === 'remote' ? i.name.slice(i.name.indexOf('/') + 1) : i.name;
+    return (MAIN_NAMES[bare] || 3) * 1000 + (i.type === 'remote' ? 500 : 0) + Math.min(499, i.name.length);
+  }
+  function labelGroups(items) {
+    var branches = items.filter(function (i) { return i.type !== 'tag'; });
+    if (branches.length > 1) {
+      var best = 0;
+      for (var k = 1; k < branches.length; k++) if (branchRank(branches[k]) < branchRank(branches[best])) best = k;
+      if (best) branches = [branches[best]].concat(branches.slice(0, best), branches.slice(best + 1));
+    }
+    var tags = items.filter(function (i) { return i.type === 'tag'; });
+    if (tags.length > 1) tags.sort(tagOrder);
+    return { branches: branches, tags: tags };
+  }
+  // versions first (newest first), then the shorter names: they say the most in little space
+  var VERSION = /^v?\d+(\.\d+)*/i;
+  function tagOrder(a, b) {
+    var va = VERSION.test(a.name), vb = VERSION.test(b.name);
+    if (va !== vb) return va ? -1 : 1;
+    if (va) return b.name.localeCompare(a.name, undefined, { numeric: true });
+    return a.name.length - b.name.length || (a.name < b.name ? -1 : 1);
+  }
+
+  function iconFor(type) {
+    return type === 'head' ? ICON.branch : type === 'remote' ? ICON.cloud : type === 'tag' ? ICON.tag : '';
+  }
+
+  // stack: the number of refs folded into this pill (it shows the first one)
+  function pillHtml(item, color, stack, kind) {
+    var cls = 'pill ' + item.type + (item.current ? ' current' : '') + (stack ? ' stack' : '');
     var style = item.type === 'head' || item.type === 'remote' ? ' style="--c:' + color + '"' : '';
-    var icon = item.type === 'head' ? ICON.branch : item.type === 'remote' ? ICON.cloud : item.type === 'tag' ? ICON.tag : '';
     var sync = item.synced ? '<svg class="sync" viewBox="0 0 24 24" aria-label="in sync with the remote">' +
       '<path d="M7 18a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 18 9.5a4 4 0 0 1-.5 8.5z"/></svg>' : '';
-    return '<span class="' + cls + '"' + style + ' title="' + esc(item.title) + '">' + icon +
-      '<span>' + esc(item.name) + '</span>' + sync + '</span>';
+    var data = stack ? ' data-stack="' + kind + '"' : item.full ? ' data-ref="' + esc(item.full) + '"' : '';
+    var title = stack ? stack + (kind === 't' ? ' tags' : ' branches') + ' on this commit — hover to see them all' : item.title;
+    return '<span class="' + cls + '"' + style + data + ' title="' + esc(title) + '">' + iconFor(item.type) +
+      '<span>' + esc(item.name) + '</span>' + sync + (stack ? '<b class="cnt">' + (kind === 't' ? '+' + (stack - 1) : stack) + '</b>' : '') + '</span>';
   }
 
-  function morePill(rest) {
-    return '<span class="pill more" title="' + esc(rest.map(function (i) { return i.name; }).join('\n')) + '">+' + rest.length + '</span>';
-  }
-
-  // all labels of a commit (tooltip, details panel)
+  // all labels of a commit (tooltip, details panel): every one, clickable
   function refPills(sha, color) {
     return labelItems(sha).map(function (i) { return pillHtml(i, color); }).join('');
   }
 
   // width estimates for the label column (same font as .pill)
   var measureCtx = document.createElement('canvas').getContext('2d');
-  var PILL_MAX = 150, PILL_GAP = 4, MORE_W = 30, LABEL_PAD = 10;
+  var PILL_MAX = 150, PILL_GAP = 4, STACK_W = 30, LABEL_PAD = 10, BRANCH_MIN = 140;
   function itemWidth(item) {
     measureCtx.font = '600 11px ' + getComputedStyle(document.body).fontFamily;
     var text = Math.ceil(measureCtx.measureText(item.name).width);
     var w = 14 + 2 + (item.type === 'detached' ? 0 : 15) + (item.synced ? 15 : 0) + (item.current ? 7 : 0);
     return Math.min(PILL_MAX, w + text);
   }
+  // {branchW, tagWs}: what one commit's labels need
+  function labelSizes(items) {
+    var g = labelGroups(items);
+    var branchW = g.branches.length ? itemWidth(g.branches[0]) + (g.branches.length > 1 ? STACK_W : 0) : 0;
+    return { branchW: branchW, tagWs: g.tags.map(itemWidth) };
+  }
+  // the least a commit's labels need: its first tag (folding the others) and a narrowed branch pill
+  var BRANCH_TIGHT = 80, STACK_MIN = 80, STACK_MARGIN = 4, SLACK = 4;
+  // a stacked pill: the name plus its count, at least .pill.stack's min-width, plus its margin
+  function stackWidth(w) { return Math.max(STACK_MIN, w + STACK_W) + STACK_MARGIN; }
+  function minLabelWidth(sz, nBranches) {
+    var tag = sz.tagWs.length ? (sz.tagWs.length > 1 ? stackWidth(sz.tagWs[0]) : sz.tagWs[0]) : 0;
+    var br = sz.branchW ? Math.min(sz.branchW, BRANCH_TIGHT + (nBranches > 1 ? STACK_W : 0)) : 0;
+    return tag + br + (tag && br ? PILL_GAP : 0) + LABEL_PAD + 6 + SLACK;
+  }
   function measureLabels() {
-    var widths = new Map(), widest = 0;
+    var sizes = new Map(), widest = 0, least = 0;
     S.refsBySha.forEach(function (_, sha) {
       var items = labelItems(sha);
       if (!items.length) return;
-      var ws = items.map(itemWidth);
-      widths.set(sha, ws);
-      var total = ws.reduce(function (a, b) { return a + b; }, 0) + PILL_GAP * (ws.length - 1) + LABEL_PAD + 6;
+      var sz = labelSizes(items);
+      sizes.set(sha, sz);
+      var parts = sz.tagWs.slice();
+      if (sz.branchW) parts.push(sz.branchW);
+      var total = parts.reduce(function (a, b) { return a + b; }, 0) + PILL_GAP * (parts.length - 1) + LABEL_PAD + 6;
       if (total > widest) widest = total;
+      var need = minLabelWidth(sz, labelGroups(items).branches.length);
+      if (need > least) least = need;
     });
     var head = S.meta && S.meta.head;
-    if (head && head.sha && !head.ref && !widths.has(head.sha)) { widths.set(head.sha, [50]); widest = Math.max(widest, 66); }
-    S.labelWidths = widths;
+    if (head && head.sha && !head.ref && !sizes.has(head.sha)) { sizes.set(head.sha, { branchW: 50, tagWs: [] }); widest = Math.max(widest, 66); }
+    S.labelWidths = sizes;
     S.labelNatural = widest;
+    S.labelLeast = Math.min(widest, least);
   }
-  // as many labels as fit in the column, the rest behind "+N"
+  // Tags first, then the branches (next to the dot). Several branches are one
+  // stacked pill; tags show one by one while they fit, and the last one that
+  // fits folds the rest ("+N"), so a tag name is always visible.
   function fittedLabels(sha, color) {
-    var items = labelItems(sha);
-    var ws = S.labelWidths.get(sha) || items.map(itemWidth);
+    var g = labelGroups(labelItems(sha));
+    var sz = S.labelWidths.get(sha) || labelSizes(g.branches.concat(g.tags));
     var avail = S.refsW - LABEL_PAD - 6;
-    var used = 0, n = 0;
-    for (; n < items.length; n++) {
-      var need = ws[n] + (n ? PILL_GAP : 0);
-      var reserve = n < items.length - 1 ? MORE_W + PILL_GAP : 0;
-      if (n > 0 && used + need + reserve > avail) break;
-      used += need;
+    var html = '';
+    if (g.tags.length) {
+      // the branch pill can shrink (ellipsis) to make room; tag names cannot
+      var branchMin = sz.branchW ? Math.min(sz.branchW, BRANCH_MIN) : 0;
+      var room = avail - (branchMin ? branchMin + PILL_GAP : 0) - SLACK;
+      // n tags visible: n - 1 plain pills, then the n-th one, stacked unless it is the last tag
+      var used = 0, n = 1;
+      for (; n < g.tags.length; n++) {
+        used += sz.tagWs[n - 1] + (n > 1 ? PILL_GAP : 0);
+        var last = n + 1 === g.tags.length;
+        var next = PILL_GAP + (last ? sz.tagWs[n] : stackWidth(sz.tagWs[n]));
+        if (used + next > room) break;
+      }
+      if (n >= g.tags.length) html += g.tags.map(function (t) { return pillHtml(t, color); }).join('');
+      else {
+        html += g.tags.slice(0, n - 1).map(function (t) { return pillHtml(t, color); }).join('');
+        html += pillHtml(g.tags[n - 1], color, g.tags.length - n + 1, 't');
+      }
     }
-    var html = items.slice(0, n).map(function (i) { return pillHtml(i, color); }).join('');
-    return n < items.length ? html + morePill(items.slice(n)) : html;
+    if (g.branches.length > 1) html += pillHtml(g.branches[0], color, g.branches.length, 'b');
+    else if (g.branches.length) html += pillHtml(g.branches[0], color);
+    return html;
   }
+
+  // ------------------------------------------------------ ref menus, checkout
+  function refByFull(full) {
+    var list = S.meta ? S.meta.refs : [];
+    for (var i = 0; i < list.length; i++) if (list[i].full === full) return list[i];
+    return null;
+  }
+  function isCurrent(ref) { return !!(S.meta && S.meta.head.ref && S.meta.head.ref === ref.full); }
+  function kindWord(ref) { return ref.kind === 'tag' ? 'tag' : 'branch'; }
+
+  // one row per ref: name (click: show only it), then Checkout / Copy icons
+  function refRowHtml(ref, opts) {
+    opts = opts || {};
+    var cur = isCurrent(ref);
+    var color = opts.color ? ' style="color:' + opts.color + '"' : '';
+    return '<div class="it ref-row' + (opts.active ? ' active' : '') + (opts.selected ? ' selected' : '') +
+      '" role="option" data-ref="' + esc(ref.full) + '" aria-selected="' + !!opts.selected + '">' +
+      '<span class="ref-ico"' + color + '>' + iconFor(ref.kind) + '</span>' +
+      '<span class="ref-name" title="' + esc(ref.full) + '">' + (opts.q ? highlight(ref.name, opts.q) : esc(ref.name)) + '</span>' +
+      (cur ? '<span class="ref-cur">current</span>' : '') +
+      '<span class="ref-acts">' +
+      (cur ? '' : '<button type="button" class="icon-btn tiny" data-checkout="' + esc(ref.full) + '" title="Checkout" aria-label="Checkout ' + esc(ref.name) + '">' + ICON_UI.checkout + '</button>') +
+      '<button type="button" class="icon-btn tiny" data-copyname="' + esc(ref.name) + '" title="Copy name" aria-label="Copy ' + esc(ref.name) + '">' + ICON_UI.copy + '</button>' +
+      '</span></div>';
+  }
+
+  // a click on a label: a small menu (Checkout first)
+  function openRefMenu(anchor, full) {
+    var ref = refByFull(full);
+    if (!ref) return;
+    var cur = isCurrent(ref);
+    var pop = UI.popover(anchor,
+      '<div class="it" data-act="checkout"' + (cur ? ' aria-disabled="true"' : '') + '>' + ICON_UI.checkout +
+      '<span>' + (cur ? 'Checked out: ' : 'Checkout ') + '<b>' + esc(ref.name) + '</b></span></div>' +
+      '<div class="it" data-act="copy">' + ICON_UI.copy + '<span>Copy name</span></div>' +
+      '<div class="it" data-act="only">' + ICON_UI.filter + '<span>Show only this ' + kindWord(ref) + '</span></div>',
+      { cls: 'menu' });
+    pop.el.addEventListener('click', function (e) {
+      var it = e.target.closest('[data-act]');
+      if (!it || it.getAttribute('aria-disabled')) return;
+      UI.closePopover();
+      if (it.dataset.act === 'checkout') checkout({ ref: ref.full }, ref.name);
+      else if (it.dataset.act === 'copy') copyText(ref.name);
+      else showOnly(ref.full);
+    });
+  }
+
+  // the refs folded into a stacked pill, as a list (hover: until the pointer leaves)
+  function openStackList(anchor, sha, kind, pinned) {
+    var g = labelGroups(labelItems(sha));
+    var items = kind === 't' ? g.tags : g.branches;
+    var r = D.layout.index.get(sha);
+    var color = r !== undefined ? S.palette[D.layout.color[r] % S.palette.length] : null;
+    var rows = items.map(function (it) {
+      if (!it.full) return '<div class="it ref-row"><span class="ref-name">Detached HEAD</span></div>';
+      return refRowHtml(refByFull(it.full) || { full: it.full, name: it.name, kind: it.type }, { color: it.type === 'tag' ? null : color });
+    }).join('');
+    var pop = UI.popover(anchor, '<div class="pop-cap">' + items.length + (kind === 't' ? ' tags' : ' branches') + ' on this commit</div>' + rows,
+      { cls: 'menu reflist', hover: !pinned, role: 'listbox' });
+    pop.el.addEventListener('click', function (e) { refListClick(e); });
+    return pop;
+  }
+
+  function refListClick(e) {
+    var b = e.target.closest('[data-checkout],[data-copyname]');
+    if (b && b.dataset.checkout) { UI.closePopover(); checkout({ ref: b.dataset.checkout }, refName(b.dataset.checkout)); return true; }
+    if (b) { copyText(b.dataset.copyname); return true; }
+    var row = e.target.closest('.ref-row[data-ref]');
+    if (row) { UI.closePopover(); showOnly(row.dataset.ref); return true; }
+    return false;
+  }
+  function refName(full) { var r = refByFull(full); return r ? r.name : full.replace(/^refs\/(heads|tags|remotes)\//, ''); }
+
+  function showOnly(full) {
+    S.opts.scope = 'ref:' + full;
+    syncControls();
+    load(false);
+    viewport.focus({ preventScroll: true });
+  }
+
+  // target: {ref: full name} or {sha}; git refuses rather than overwrite changes
+  var checkingOut = false;
+  function checkout(target, label) {
+    if (checkingOut) return;
+    checkingOut = true;
+    toast('Checking out ' + label + '…', 20000);
+    gitOp('checkout', target).then(function (res) {
+      toast(res.message, 2500);
+      reloadAll(true);
+      refreshStatus();
+    }, function (err) {
+      toastEl.hidden = true;
+      UI.alert('Could not check out ' + label, err.message);
+    }).then(function () { checkingOut = false; });
+  }
+
+  // labels in the graph: hover a stack to see it, click any label for its menu
+  labelsEl.addEventListener('click', function (e) {
+    var pill = e.target.closest('.pill');
+    if (!pill) return;
+    e.stopPropagation();
+    hideTooltip();
+    var row = pill.closest('.ref-label');
+    var sha = row && row.dataset.sha;
+    if (pill.dataset.stack && sha) openStackList(pill, sha, pill.dataset.stack, true);
+    else if (pill.dataset.ref) openRefMenu(pill, pill.dataset.ref);
+  });
+  labelsEl.addEventListener('mouseover', function (e) {
+    var pill = e.target.closest && e.target.closest('.pill[data-stack]');
+    if (!pill) return;
+    var open = UI.popoverOpen();
+    if (open && open.anchor === pill) return;
+    if (open && !open.hover) return; // a pinned menu stays
+    var row = pill.closest('.ref-label');
+    hideTooltip();
+    openStackList(pill, row.dataset.sha, pill.dataset.stack, false);
+  });
 
   var labelPool = [];
   var labelKey = [];
@@ -941,7 +1215,7 @@
     var k = 0;
     if (S.refsW && D.n) {
       var last = lastVisibleRow();
-      var styleKey = S.theme + '|' + S.refsW + '|' + S.opts.remotes + S.opts.tags;
+      var styleKey = S.theme + '|' + S.refsW + '|' + S.opts.remotes + S.opts.tags + '|' + S.metaGen;
       for (var r = S.first; r <= last; r++) {
         var sha = D.shas[r];
         if (!S.labelWidths.has(sha)) continue;
@@ -956,6 +1230,7 @@
         if (labelKey[k] !== key) {
           labelKey[k] = key;
           el.innerHTML = fittedLabels(sha, S.palette[D.layout.color[r] % S.palette.length]);
+          el.dataset.sha = sha;
         }
         el.style.transform = 'translateY(' + (r * ROW_H - S.top) + 'px)';
         if (el.style.display === 'none') el.style.display = '';
@@ -975,6 +1250,8 @@
     var rows = colhead.querySelector('.ch-rows');
     refs.style.left = GUTTER_W + 'px';
     refs.style.width = Math.max(0, S.refsW - 10) + 'px';
+    var refsText = S.refsW < 140 ? 'Refs' : 'Branches & tags';
+    if (refs.textContent !== refsText) refs.textContent = refsText;
     refs.hidden = !S.refsW;
     graph.style.left = graphLeft() + 'px';
     graph.style.width = S.paneW + 'px';
@@ -1120,8 +1397,48 @@
     }).join(' ');
   }
 
+  // the local branch at a commit, if any: checking out a commit means that branch
+  function branchAt(sha) {
+    var refs = S.refsBySha.get(sha) || [];
+    for (var i = 0; i < refs.length; i++) if (refs[i].kind === 'head') return refs[i];
+    return null;
+  }
+  function checkoutButton(sha) {
+    var b = branchAt(sha);
+    var head = S.meta && S.meta.head;
+    if (b && isCurrent(b)) return '<span class="co-cur" title="' + esc(b.name) + ' is checked out">' + ICON_UI.checkout + 'checked out</span>';
+    if (!b && head && !head.ref && head.sha === sha) return '<span class="co-cur" title="HEAD is detached at this commit">' + ICON_UI.checkout + 'checked out</span>';
+    var title = b ? 'Checkout ' + b.name : 'Checkout this commit (detached HEAD)';
+    return '<button type="button" class="copy icon-copy" data-co="' + esc(sha) + '" title="' + esc(title) + '" aria-label="' + esc(title) + '">' + ICON_UI.checkout + '</button>';
+  }
+
+  var diffCache = new Map(); // a commit's diffs never change
+  function commitDiff(sha, f) {
+    var key = sha + '\0' + f.path + '\0' + (f.from || '');
+    var p = diffCache.get(key);
+    if (p) return p;
+    try {
+      p = fetchJSON('api/diff?sha=' + sha + '&path=' + encodeURIComponent(f.path) + (f.from ? '&from=' + encodeURIComponent(f.from) : ''));
+    } catch (e) { // a file name that is not valid text (lone surrogates)
+      return Promise.reject(new Error('This file name is not valid text; use git in a terminal.'));
+    }
+    diffCache.set(key, p);
+    p.catch(function () { diffCache.delete(key); });
+    if (diffCache.size > 300) diffCache.delete(diffCache.keys().next().value);
+    return p;
+  }
+
+  function openFile(path) {
+    gitOp('open', { path: path }).then(function (res) { toast(res.message); }, function (err) {
+      if (err.status === 403) copyText(path, true).then(function (ok) { toast(err.message + (ok ? ' Its path was copied.' : ''), 6000); });
+      else toast(err.message, 5000);
+    });
+  }
+
+  var detailTree = null;
   function showDetails(r) {
     var sha = D.shas[r];
+    if (changes && changes.isOpen()) changes.close();
     details.hidden = false;
     details.dataset.sha = sha;
     var color = S.palette[D.layout.color[r] % S.palette.length];
@@ -1130,22 +1447,35 @@
       '<div class="refs-line">' + refPills(sha, color) + '</div>' +
       '<pre class="message muted">Loading…</pre>' +
       '<dl class="meta">' +
-      '<dt>Commit</dt><dd><div class="shabox">' + esc(sha) + ' <button type="button" class="copy" data-copy="' + esc(sha) + '">Copy</button></div></dd>' +
+      '<dt>Commit</dt><dd><div class="shabox">' + esc(sha) + ' <button type="button" class="copy" data-copy="' + esc(sha) + '">Copy</button>' +
+      '<span class="co-slot">' + checkoutButton(sha) + '</span></div></dd>' +
       '<dt>Author</dt><dd>' + personHtml(D.author[r], D.email[r], D.at[r], D.shas[r]) + '</dd>' +
       '<dt class="committer-row" hidden>Committer</dt><dd class="committer-row" hidden></dd>' +
       '<dt>Parents</dt><dd>' + shaLinks(D.parents[r]) + '</dd>' +
       '<dt>Children</dt><dd class="children"><span class="muted">…</span></dd>' +
       '</dl>' +
-      '<div class="files-head"><span>Changed files</span><span class="files-sum"></span></div>' +
-      '<ul class="files"><li class="muted">Loading…</li></ul>';
+      '<div class="files-head"><span>Changed files</span><span class="files-sum"></span>' +
+      '<button type="button" class="icon-btn tiny" data-tree="expand" title="Expand all folders" aria-label="Expand all">' + ICON_UI.expand + '</button>' +
+      '<button type="button" class="icon-btn tiny" data-tree="collapse" title="Collapse all folders" aria-label="Collapse all">' + ICON_UI.collapse + '</button></div>' +
+      '<div class="tree files"><div class="muted">Loading…</div></div><div class="files-note"></div>';
+    detailTree = new UI.FileTree(detailsBody.querySelector('.files'), {
+      getDiff: function (f) { return commitDiff(sha, f); },
+      diffMode: function () { return prefs.diffMode; },
+      setDiffMode: function (m) { savePrefs({ diffMode: m }); },
+      canOpen: function (f) { return f.status !== 'D'; },
+      openFile: function (f) { openFile(f.path); },
+    });
     // Holding j/ArrowDown must not fire a git request per row: wait until the
     // selection settles (cached commits show at once).
     clearTimeout(detailsTimer);
-    var fast = S.detailCache.has(sha) && filesCache.has(sha);
-    detailsTimer = setTimeout(function () { if (details.dataset.sha === sha) loadDetails(r, sha); }, fast ? 0 : 140);
+    var now = performance.now();
+    var repeat = now - lastSelection < 100;
+    lastSelection = now;
+    var fast = !repeat || (S.detailCache.has(sha) && filesCache.has(sha));
+    detailsTimer = setTimeout(function () { if (details.dataset.sha === sha) loadDetails(r, sha); }, fast ? 0 : 80);
   }
 
-  var detailsTimer = 0;
+  var detailsTimer = 0, lastSelection = -Infinity;
   // refs and children depend on the loaded history: update them in place
   // (keeps the panel's scroll position) after a refresh
   function refreshDetailsMeta(r) {
@@ -1154,6 +1484,8 @@
     var color = S.palette[D.layout.color[r] % S.palette.length];
     var refsLine = detailsBody.querySelector('.refs-line');
     if (refsLine) refsLine.innerHTML = refPills(sha, color);
+    var slot = detailsBody.querySelector('.co-slot');
+    if (slot) slot.innerHTML = checkoutButton(sha);
     var kids = detailsBody.querySelector('.children');
     if (kids) kids.innerHTML = shaLinks(childrenOf(r).map(function (i) { return D.shas[i]; }));
   }
@@ -1183,31 +1515,26 @@
       renderFiles(res, res.merge);
     }).catch(function (err) {
       if (details.dataset.sha !== sha) return;
-      detailsBody.querySelector('.files').innerHTML = '<li class="muted">' + esc(err.message) + '</li>';
+      var el = detailsBody.querySelector('.files');
+      el.innerHTML = '<div class="muted">' + esc(err.message) + '</div>';
+      el.dataset.filesReady = 'error';
     });
   }
 
   function renderFiles(res, isMerge) {
     var adds = 0, dels = 0;
-    var html = res.files.map(function (f) {
-      var a = f.added, d = f.deleted;
-      adds += a || 0; dels += d || 0;
-      var tot = (a || 0) + (d || 0);
-      var blocks = 5, na = tot ? Math.round(blocks * (a || 0) / tot) : 0, nd = tot ? Math.min(blocks - na, Math.round(blocks * (d || 0) / tot)) : 0;
-      var bar = '';
-      for (var i = 0; i < blocks; i++) bar += '<i class="' + (i < na ? 'a' : i < na + nd ? 'd' : '') + '"></i>';
-      var num = f.status ? '<span class="muted">' + esc({ A: 'added', D: 'deleted', M: 'modified', T: 'type changed' }[f.status[0]] || f.status) + '</span>'
-        : a === null ? '<span class="muted">binary</span>' : '<span class="a">+' + a + '</span><span class="d">−' + d + '</span>';
-      var path = f.from ? f.from + ' → ' + f.path : f.path;
-      return '<li title="' + esc(path) + '"><span class="path"><bdi>' + esc(path) + '</bdi></span><span class="num">' + num + '</span><span class="bar">' + bar + '</span></li>';
-    }).join('');
-    if (!res.files.length) html = '<li class="muted">No changes' + (isMerge ? ' against the first parent' : '') + '</li>';
-    if (res.truncated) html += '<li class="muted">… and ' + (res.total - res.files.length) + ' more files</li>';
-    if (res.limited) html += '<li class="muted">Line counts unavailable: the file contents are not in this (partial) clone, and gitgraph never downloads them.</li>';
-    detailsBody.querySelector('.files').innerHTML = html;
+    res.files.forEach(function (f) { adds += f.added || 0; dels += f.deleted || 0; });
+    var el = detailsBody.querySelector('.files');
+    var notes = [];
+    if (!res.files.length) notes.push('No changes' + (isMerge ? ' against the first parent' : ''));
+    if (res.truncated) notes.push('… and ' + (res.total - res.files.length) + ' more files');
+    if (res.limited) notes.push('Line counts unavailable: the file contents are not in this (partial) clone, and gitgraph never downloads them.');
+    if (res.files.length) detailTree.setFiles(res.files); else el.innerHTML = '';
+    detailsBody.querySelector('.files-note').innerHTML = notes.map(function (n) { return '<div class="muted">' + esc(n) + '</div>'; }).join('');
     detailsBody.querySelector('.files-sum').innerHTML = res.total + (res.total === 1 ? ' file' : ' files') +
       ' · <span style="color:var(--add)">+' + adds + '</span> <span style="color:var(--del)">−' + dels + '</span>' +
       (isMerge ? ' <span class="muted">(vs first parent)</span>' : '');
+    el.dataset.filesReady = '1';
   }
 
   function closeDetails() {
@@ -1217,10 +1544,15 @@
   }
 
   detailsBody.addEventListener('click', function (e) {
-    var t = e.target.closest('[data-goto],[data-copy]');
+    var t = e.target.closest('[data-goto],[data-copy],[data-co],[data-tree],.refs-line .pill[data-ref]');
     if (!t) return;
     if (t.dataset.goto) selectSha(t.dataset.goto);
-    else copyText(t.dataset.copy);
+    else if (t.dataset.copy) copyText(t.dataset.copy);
+    else if (t.dataset.co) {
+      var b = branchAt(t.dataset.co);
+      if (b) checkout({ ref: b.full }, b.name); else checkout({ sha: t.dataset.co }, t.dataset.co.slice(0, 10));
+    } else if (t.dataset.tree) detailTree.expandAll(t.dataset.tree === 'expand');
+    else openRefMenu(t, t.dataset.ref);
   });
   $('details-close').addEventListener('click', closeDetails);
 
@@ -1375,30 +1707,38 @@
     if (!dragging) return;
     dragging = false;
     splitter.classList.remove('dragging');
-    storageSet('gitgraph.graphW', String(S.userGraphW));
+    savePrefs({ graphW: S.userGraphW });
   }
   splitter.addEventListener('pointerup', endDrag);
   splitter.addEventListener('pointercancel', endDrag);
   splitter.addEventListener('dblclick', function () {
     S.userGraphW = null;
-    try { localStorage.removeItem('gitgraph.graphW'); } catch (e) { /* ignore */ }
+    savePrefs({ graphW: null });
     schedule();
   });
 
   window.addEventListener('resize', schedule);
+  // the list also changes width when a side panel opens or its content loads
+  if (window.ResizeObserver) new ResizeObserver(function () { schedule(); }).observe(viewport);
 
   // keyboard
   document.addEventListener('keydown', function (e) {
     if (e.defaultPrevented) return; // handled where it happened (the branch picker)
     var tag = (e.target && e.target.tagName) || '';
     var typing = tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
+    if (typing && e.key === 'Escape' && changes.isOpen() && changesEl.contains(e.target)) { closeChanges(); return; }
+    if (document.querySelector('.dialog')) return; // a confirm dialog handles its own keys
     if ((e.metaKey || e.ctrlKey) && (e.key === 'f' || e.key === 'F')) {
       e.preventDefault(); searchInput.focus(); searchInput.select(); return;
     }
-    if (!scopePop.hidden) { // the branch picker is open: it has its own keys
-      if (picker.contains(e.target)) return;
-      closePicker(false); // the focus went elsewhere without closing it
-      if (e.key === 'Escape') { e.preventDefault(); return; }
+    if (FRAMED && (e.key === 'F5' || ((e.metaKey || e.ctrlKey) && (e.key === 'r' || e.key === 'R')))) {
+      e.preventDefault(); reloadAll(true); refreshStatus(); return;
+    }
+    if (FRAMED && (e.ctrlKey || e.metaKey) && /^(w|t|Tab|PageUp|PageDown|[1-9])$/.test(e.key)) {
+      // tab shortcuts belong to the window shell
+      e.preventDefault();
+      window.parent.postMessage({ gitgraph: 'key', key: e.key, shift: e.shiftKey }, '*');
+      return;
     }
     if (!overlay.hidden) {
       if (e.key === 'Escape' || e.key === '?') { closeHelp(); e.preventDefault(); }
@@ -1428,8 +1768,12 @@
       case 'ArrowLeft': S.graphX = Math.max(0, S.graphX - LANE_W * 3); schedule(); break;
       case 'ArrowRight': S.graphX = Math.min(Math.max(0, graphContentW() - S.paneW), S.graphX + LANE_W * 3); schedule(); break;
       case 'Enter': if (S.selected >= 0) { if (details.hidden) showDetails(S.selected); else closeDetails(); } break;
+      case 'b': openPicker(); break;
+      case 'C': if (!changesBtn.hidden) { if (changes.isOpen()) closeChanges(); else openChanges(); } break;
+      case 'F': doFetch(); break;
       case 'Escape':
-        if (!details.hidden) closeDetails();
+        if (changes.isOpen()) closeChanges();
+        else if (!details.hidden) closeDetails();
         else if (S.query) { searchInput.value = ''; runSearchNow(); }
         else { S.selected = -1; S.pendingSelSha = null; schedule(); }
         break;
@@ -1438,11 +1782,10 @@
       case 'h': if (D.headRow >= 0) select(D.headRow, { center: true }); break;
       case 'y': if (S.selected >= 0) copyText(D.shas[S.selected]); break;
       case '/': searchInput.focus(); searchInput.select(); break;
-      case 'r': reloadAll(true); break;
+      case 'r': reloadAll(true); refreshStatus(); break;
       case 'n': stepMatch(1); break;
       case 'N': stepMatch(-1); break;
       case '?': openHelp(); break;
-      case 'b': openPicker(); break;
       default: return;
     }
     e.preventDefault();
@@ -1549,198 +1892,33 @@
     // outside "all branches" they only filter the labels
     rem.title = all ? 'Show remote-tracking branches' : 'Show remote branch labels';
     tags.title = all ? 'Show tags' : 'Show tag labels';
-    scopeLabel.textContent = scopeTitle(S.opts.scope);
-    scopeBtn.title = 'Which refs to draw: ' + scopeTitle(S.opts.scope) + ' (b)';
+    if (scopeSel.value !== S.opts.scope) scopeSel.value = S.opts.scope;
+    syncPicker();
   }
 
-  // ------------------------------------------------------ branch picker
-  // A searchable list of what to draw: all / local / current, then every
-  // branch, remote branch and tag, with quick buttons for the usual main lines.
-  var QUICK_NAMES = ['main', 'master', 'development', 'dev'];
-  var PICK_CAP = 250; // entries shown per group (thousands of tags would slow typing down)
-  var pick = { groups: [], quick: [], items: [], active: -1 };
-
-  function headName() {
-    return S.meta && S.meta.head.ref ? S.meta.head.ref.replace(/^refs\/heads\//, '') : 'detached HEAD';
-  }
-  function scopeTitle(scope) {
-    if (scope === 'all') return 'All branches' + (S.meta && S.meta.refs.length ? ' & tags' : '');
-    if (scope === 'local') return 'Local branches';
-    if (scope === 'head') return 'Current branch (' + headName() + ')';
-    var full = scope.slice(4);
-    var refs = S.meta ? S.meta.refs : [];
-    for (var i = 0; i < refs.length; i++) if (refs[i].full === full) return refs[i].name;
-    return full.replace(/^refs\/(heads|remotes|tags)\//, '');
-  }
-
-  // After every api/meta: the ref lists, the quick buttons, and a scope whose ref is gone.
   function fillScope() {
     var refs = S.meta.refs;
     var groups = { head: [], remote: [], tag: [] };
-    refs.forEach(function (r) {
-      groups[r.kind].push({ value: 'ref:' + r.full, name: r.name, kind: r.kind, low: r.name.toLowerCase() });
+    refs.forEach(function (r) { groups[r.kind].push(r); });
+    var headName = S.meta.head.ref ? S.meta.head.ref.replace(/^refs\/heads\//, '') : 'detached HEAD';
+    var html = '<option value="all">All branches' + (refs.length ? ' &amp; tags' : '') + '</option>' +
+      '<option value="local">Local branches</option>' +
+      '<option value="head">Current branch (' + esc(headName) + ')</option>';
+    [['head', 'Branches'], ['remote', 'Remote branches'], ['tag', 'Tags']].forEach(function (g) {
+      var list = groups[g[0]];
+      if (!list.length) return;
+      if (g[0] === 'tag') list = list.slice().reverse();
+      html += '<optgroup label="' + g[1] + '">' + list.map(function (r) {
+        return '<option value="ref:' + esc(r.full) + '">' + esc(r.name) + '</option>';
+      }).join('') + '</optgroup>';
     });
-    groups.tag.reverse();
-    pick.groups = [['head', 'Branches'], ['remote', 'Remote branches'], ['tag', 'Tags']].map(function (g) {
-      return { title: g[1], items: groups[g[0]] };
-    });
-    // main, master, development, dev: the local branch, else a remote copy (origin first)
-    pick.quick = [];
-    QUICK_NAMES.forEach(function (name) {
-      var local = null, remote = null;
-      groups.head.forEach(function (r) { if (r.name === name) local = r; });
-      groups.remote.forEach(function (r) {
-        if (r.name.slice(r.name.indexOf('/') + 1) !== name) return;
-        if (!remote || (r.name.indexOf('origin/') === 0 && remote.name.indexOf('origin/') !== 0)) remote = r;
-      });
-      if (local || remote) pick.quick.push(local || remote);
-    });
+    scopeSel.innerHTML = html;
     if (S.opts.scope.indexOf('ref:') === 0 && !refs.some(function (r) { return 'ref:' + r.full === S.opts.scope; })) {
       S.opts.scope = 'all';
     }
-    if (!scopePop.hidden) { // a live refresh: keep the item the user is on, and the scroll position
-      var onValue = pick.items[pick.active], top = scopeList.scrollTop;
-      renderPicker();
-      scopeList.scrollTop = top;
-      if (pick.items.indexOf(onValue) >= 0) setActive(pick.items.indexOf(onValue), 'stay');
-    }
+    scopeSel.value = S.opts.scope;
   }
-
-  var PICK_ICON = { head: ICON.branch, remote: ICON.cloud, tag: ICON.tag };
-  function renderPicker() {
-    var q = scopeFind.value.trim().toLowerCase();
-    var cur = S.opts.scope;
-    var html = '';
-    pick.items = [];
-    function item(value, label, kind) {
-      var i = pick.items.length;
-      pick.items.push(value);
-      return '<div class="pick-item" role="option" id="pick-' + i + '" data-i="' + i + '" aria-selected="' + (value === cur) + '">' +
-        (kind ? '<span class="pick-icon">' + PICK_ICON[kind] + '</span>' : '') +
-        '<span class="pick-name">' + highlight(label, q) + '</span>' +
-        (value === cur ? '<span class="pick-check" aria-hidden="true">✓</span>' : '') + '</div>';
-    }
-    [['all', scopeTitle('all')], ['local', scopeTitle('local')], ['head', scopeTitle('head')]].forEach(function (o) {
-      if (!q || o[1].toLowerCase().indexOf(q) !== -1) html += item(o[0], o[1], '');
-    });
-    pick.groups.forEach(function (g) {
-      var found = q ? g.items.filter(function (r) { return r.low.indexOf(q) !== -1; }) : g.items;
-      if (!found.length) return;
-      html += '<div class="pick-group" role="presentation"><span>' + esc(g.title) + '</span>' +
-        (q ? '<span>' + found.length.toLocaleString() + ' of ' + g.items.length.toLocaleString() + '</span>' : '') + '</div>';
-      for (var k = 0; k < found.length && k < PICK_CAP; k++) html += item(found[k].value, found[k].name, found[k].kind);
-      if (found.length > PICK_CAP) {
-        html += '<div class="pick-more">' + (found.length - PICK_CAP).toLocaleString() + ' more: type to narrow the list</div>';
-      }
-    });
-    if (!pick.items.length) html = '<div class="pick-more">No branch or tag matches “' + esc(q) + '”</div>';
-    scopeList.innerHTML = html;
-    scopeQuick.hidden = !!q || !pick.quick.length;
-    scopeQuick.innerHTML = scopeQuick.hidden ? '' : '<span class="pick-quick-label">Show in graph</span>' +
-      pick.quick.map(function (r) {
-        return '<button type="button" class="pick-pill ' + r.kind + '" data-value="' + esc(r.value) + '" aria-pressed="' +
-          (r.value === cur) + '" title="Draw only ' + esc(r.name) + ' and its history">' + PICK_ICON[r.kind] +
-          '<span>' + esc(r.name) + '</span></button>';
-      }).join('');
-    var sel = pick.items.indexOf(cur);
-    setActive(q || sel < 0 ? 0 : sel, q ? '' : 'center');
-  }
-  // scroll: 'center' (on open), 'stay' (hover, refresh: the entry under the pointer must
-  // not move away) or '' (keys: scroll just enough to show it)
-  function setActive(i, scroll) {
-    var prev = scopeList.querySelector('.pick-item.active');
-    if (prev) prev.classList.remove('active');
-    pick.active = pick.items.length ? Math.max(0, Math.min(pick.items.length - 1, i)) : -1;
-    var el = pick.active >= 0 ? $('pick-' + pick.active) : null;
-    if (!el) { scopeFind.removeAttribute('aria-activedescendant'); return; }
-    el.classList.add('active');
-    scopeFind.setAttribute('aria-activedescendant', el.id);
-    var top = el.offsetTop, bottom = top + el.offsetHeight;
-    if (scroll === 'stay') return;
-    if (scroll === 'center') scopeList.scrollTop = top - scopeList.clientHeight / 2;
-    else if (top < scopeList.scrollTop + 28) scopeList.scrollTop = top - 28; // keep a group title in view
-    else if (bottom > scopeList.scrollTop + scopeList.clientHeight) scopeList.scrollTop = bottom - scopeList.clientHeight;
-  }
-  function openPicker() {
-    if (!S.meta || !scopePop.hidden) return;
-    hideTooltip();
-    scopeFind.value = '';
-    scopePop.hidden = false;
-    scopeBtn.setAttribute('aria-expanded', 'true');
-    scopeFind.setAttribute('aria-expanded', 'true');
-    // stay inside the window (the button can be far right in a narrow window)
-    scopePop.style.left = '0px';
-    var box = scopePop.getBoundingClientRect();
-    var over = box.right - (window.innerWidth - 8);
-    if (over > 0) scopePop.style.left = -Math.min(over, Math.max(0, box.left - 8)) + 'px';
-    renderPicker();
-    scopeFind.focus();
-  }
-  function closePicker(focusBack) {
-    if (scopePop.hidden) return;
-    scopePop.hidden = true;
-    scopeBtn.setAttribute('aria-expanded', 'false');
-    scopeFind.setAttribute('aria-expanded', 'false');
-    scopeList.innerHTML = ''; // thousands of entries: built again on the next open
-    scopeQuick.innerHTML = '';
-    if (focusBack) scopeBtn.focus();
-  }
-  function choose(value) {
-    closePicker(false);
-    if (value && value !== S.opts.scope) {
-      S.opts.scope = value;
-      syncControls();
-      load(false);
-    }
-    viewport.focus({ preventScroll: true });
-  }
-  scopeBtn.addEventListener('click', function () { if (scopePop.hidden) openPicker(); else closePicker(true); });
-  scopeBtn.addEventListener('keydown', function (e) {
-    if (e.key === 'ArrowDown') { e.preventDefault(); openPicker(); }
-    else if (e.key === 'Escape' && !scopePop.hidden) { e.preventDefault(); closePicker(true); }
-  });
-  scopeFind.addEventListener('input', renderPicker);
-  scopeFind.addEventListener('keydown', function (e) {
-    var page = Math.max(1, Math.floor(scopeList.clientHeight / 30) - 1);
-    switch (e.key) {
-      case 'ArrowDown': setActive(pick.active + 1); break;
-      case 'ArrowUp': setActive(pick.active - 1); break;
-      case 'PageDown': setActive(pick.active + page); break;
-      case 'PageUp': setActive(pick.active - page); break;
-      case 'Enter': if (pick.active >= 0) choose(pick.items[pick.active]); break;
-      case 'Escape':
-        if (scopeFind.value) { scopeFind.value = ''; renderPicker(); } else closePicker(true);
-        break;
-      default: return;
-    }
-    e.preventDefault();
-  });
-  scopePop.addEventListener('mousedown', function (e) { // keep the focus in the search box
-    if (e.target !== scopeFind) e.preventDefault();
-  });
-  // Escape anywhere in the popup (a quick button reached with Tab, say) closes it
-  scopePop.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && e.target !== scopeFind) { e.preventDefault(); closePicker(true); }
-  });
-  scopeList.addEventListener('click', function (e) {
-    var it = e.target.closest('.pick-item');
-    if (it) choose(pick.items[+it.dataset.i]);
-  });
-  scopeList.addEventListener('mousemove', function (e) {
-    var it = e.target.closest('.pick-item');
-    if (it && +it.dataset.i !== pick.active) setActive(+it.dataset.i, 'stay');
-  });
-  scopeQuick.addEventListener('click', function (e) {
-    var b = e.target.closest('.pick-pill');
-    if (b) choose(b.dataset.value);
-  });
-  // close when a click or the focus goes elsewhere
-  document.addEventListener('mousedown', function (e) {
-    if (!scopePop.hidden && !picker.contains(e.target)) closePicker(false);
-  });
-  picker.addEventListener('focusout', function (e) {
-    if (!scopePop.hidden && e.relatedTarget && !picker.contains(e.relatedTarget)) closePicker(false);
-  });
+  scopeSel.addEventListener('change', function () { S.opts.scope = scopeSel.value; syncControls(); load(false); viewport.focus(); });
 
   document.querySelectorAll('.segmented button').forEach(function (b) {
     b.addEventListener('click', function () {
@@ -1753,8 +1931,142 @@
   $('toggle-remotes').addEventListener('click', function () { S.opts.remotes = !S.opts.remotes; syncControls(); load(true); });
   $('toggle-tags').addEventListener('click', function () { S.opts.tags = !S.opts.tags; syncControls(); load(true); });
 
+  // ------------------------------------------------- branch and tag picker
+  // A popover over the hidden <select>: filter box, All / Branches / Tags, the
+  // views (all, local, current) and every ref with a Checkout icon.
+  var picker = $('picker');
+  var pickerLabel = $('picker-label');
+  var PICK_MAX = 200;
+  var pick = { kind: 'all', q: '', active: 0 };
+  function scopeLabel() {
+    var o = scopeSel.options[scopeSel.selectedIndex];
+    return o ? o.textContent : 'All branches';
+  }
+  function syncPicker() {
+    pickerLabel.textContent = scopeLabel();
+    var ref = S.opts.scope.indexOf('ref:') === 0 ? refByFull(S.opts.scope.slice(4)) : null;
+    picker.classList.toggle('narrowed', S.opts.scope !== 'all');
+    picker.innerHTML = (ref ? iconFor(ref.kind) : '') + '<span id="picker-label">' + esc(scopeLabel()) + '</span>' +
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+    pickerLabel = $('picker-label');
+  }
+  function pickerRows() {
+    var q = pick.q.toLowerCase();
+    var groups = [['head', 'Local branches'], ['remote', 'Remote branches'], ['tag', 'Tags']].filter(function (g) {
+      return pick.kind === 'all' || (pick.kind === 'branches' ? g[0] !== 'tag' : g[0] === 'tag');
+    });
+    var html = '', shown = 0, hidden = 0, idx = 0;
+    if (!q && pick.kind === 'all') {
+      [['all', 'All branches & tags'], ['local', 'Local branches only'], ['head', 'Current branch only']].forEach(function (v) {
+        html += '<div class="it view-row' + (S.opts.scope === v[0] ? ' selected' : '') + (idx === pick.active ? ' active' : '') +
+          '" role="option" data-scope="' + v[0] + '" data-idx="' + (idx++) + '">' + ICON_UI.filter + '<span>' + esc(v[1]) + '</span></div>';
+      });
+    }
+    groups.forEach(function (g) {
+      var list = S.meta.refs.filter(function (r) { return r.kind === g[0] && (!q || r.name.toLowerCase().indexOf(q) !== -1); });
+      if (g[0] === 'tag') list = list.slice().reverse(); // newest-looking names first
+      if (!list.length) return;
+      html += '<div class="pop-cap">' + g[1] + ' <span>' + list.length + '</span></div>';
+      list.forEach(function (r) {
+        if (shown >= PICK_MAX) { hidden++; return; }
+        shown++;
+        html += refRowHtml(r, { q: pick.q, active: idx === pick.active, selected: S.opts.scope === 'ref:' + r.full }).replace('class="it ref-row', 'data-idx="' + (idx++) + '" class="it ref-row');
+      });
+    });
+    if (hidden) html += '<div class="pop-more">' + hidden.toLocaleString() + ' more — type to narrow the list</div>';
+    if (!idx) html += '<div class="pop-more">Nothing matches “' + esc(pick.q) + '”</div>';
+    pick.count = idx;
+    return html;
+  }
+  // main, master, development, dev: the local branch, else a remote copy (origin first)
+  var QUICK_NAMES = ['main', 'master', 'development', 'dev'];
+  function quickHtml() {
+    if (pick.q || pick.kind === 'tags') return '';
+    var refs = S.meta.refs, out = [];
+    QUICK_NAMES.forEach(function (name) {
+      var local = null, remote = null;
+      refs.forEach(function (r) {
+        if (r.kind === 'head' && r.name === name) local = r;
+        if (r.kind === 'remote' && r.name.slice(r.name.indexOf('/') + 1) === name &&
+            (!remote || (r.name.indexOf('origin/') === 0 && remote.name.indexOf('origin/') !== 0))) remote = r;
+      });
+      var r = local || remote;
+      if (!r) return;
+      var value = 'ref:' + r.full;
+      out.push('<button type="button" class="pick-pill ' + r.kind + '" data-scope="' + esc(value) + '" aria-pressed="' +
+        (S.opts.scope === value) + '" title="Draw only ' + esc(r.name) + ' and its history (nothing is checked out)">' +
+        iconFor(r.kind) + '<span>' + esc(r.name) + '</span></button>');
+    });
+    return out.length ? '<span class="pick-quick-label">Show in graph</span>' + out.join('') : '';
+  }
+  function openPicker() {
+    if (!S.meta) return;
+    if (UI.popoverOpen() && UI.popoverOpen().anchor === picker) { UI.closePopover(); return; }
+    pick.q = '';
+    pick.active = -1;
+    var kinds = [['all', 'All'], ['branches', 'Branches'], ['tags', 'Tags']];
+    var pop = UI.popover(picker,
+      '<div class="pk-top"><input type="search" class="pk-filter" placeholder="Filter branches and tags" aria-label="Filter branches and tags" autocomplete="off" spellcheck="false">' +
+      '<div class="segmented small" role="group" aria-label="Kind">' + kinds.map(function (k) {
+        return '<button type="button" data-kind="' + k[0] + '" aria-pressed="' + (pick.kind === k[0]) + '">' + k[1] + '</button>';
+      }).join('') + '</div></div><div class="picker-quick" role="group" aria-label="Show in graph"></div>' +
+      '<div class="pk-list" role="listbox">' + pickerRows() + '</div>',
+      { cls: 'picker-pop', role: 'dialog', onClose: function () { picker.setAttribute('aria-expanded', 'false'); } });
+    picker.setAttribute('aria-expanded', 'true');
+    var input = pop.el.querySelector('.pk-filter');
+    var listEl = pop.el.querySelector('.pk-list');
+    var quickEl = pop.el.querySelector('.picker-quick');
+    function redraw() {
+      quickEl.innerHTML = quickHtml();
+      quickEl.hidden = !quickEl.innerHTML;
+      listEl.innerHTML = pickerRows();
+      var a = listEl.querySelector('.active');
+      if (a) a.scrollIntoView({ block: 'nearest' });
+    }
+    quickEl.innerHTML = quickHtml();
+    quickEl.hidden = !quickEl.innerHTML;
+    input.focus();
+    input.addEventListener('input', function () { pick.q = input.value.trim(); pick.active = pick.q ? 0 : -1; redraw(); });
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        pick.active = Math.max(0, Math.min(pick.count - 1, pick.active + (e.key === 'ArrowDown' ? 1 : -1)));
+        redraw();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        var a = listEl.querySelector('.active') || listEl.querySelector('[data-idx]');
+        if (!a) return;
+        if (e.ctrlKey || e.metaKey) { var co = a.querySelector('[data-checkout]'); if (co) co.click(); }
+        else a.click();
+      }
+    });
+    pop.el.addEventListener('click', function (e) {
+      var k = e.target.closest('[data-kind]');
+      if (k) {
+        pick.kind = k.dataset.kind;
+        pop.el.querySelectorAll('[data-kind]').forEach(function (b) { b.setAttribute('aria-pressed', String(b === k)); });
+        pick.active = pick.q ? 0 : -1;
+        redraw();
+        input.focus();
+        return;
+      }
+      var v = e.target.closest('[data-scope]');
+      if (v) {
+        UI.closePopover();
+        S.opts.scope = v.dataset.scope;
+        syncControls();
+        load(false);
+        viewport.focus({ preventScroll: true });
+        return;
+      }
+      refListClick(e);
+    });
+  }
+  picker.addEventListener('click', openPicker);
+
   function applyMeta(meta) {
     S.meta = meta;
+    S.metaGen = (S.metaGen || 0) + 1;
     var map = new Map();
     var order = { head: 0, remote: 1, tag: 2 };
     meta.refs.slice().sort(function (a, b) {
@@ -1771,6 +2083,7 @@
     var head = meta.head.ref ? meta.head.ref.replace(/^refs\/heads\//, '') : (meta.head.sha ? 'detached @ ' + meta.head.sha.slice(0, 7) : 'no commits');
     $('repo-head').textContent = '⎇ ' + head;
     document.title = meta.repo + ' · gitgraph';
+    if (FRAMED) window.parent.postMessage({ gitgraph: 'title', title: meta.repo, path: meta.path, head: head, theme: S.theme }, '*');
     fillScope();
     syncControls();
   }
@@ -1793,13 +2106,115 @@
     });
   }
 
+  // ------------------------------------------------ fetch, commit, push
+  var fetchBtn = $('fetch'), fetchAge = $('fetch-age');
+  var changesBtn = $('changes'), changesCount = $('changes-count');
+  var changesEl = $('changes-panel');
+  var fetchedAt = null;
+  var tabHidden = false; // the shell shows another tab
+
+  function ageText(t) {
+    if (!t) return 'never';
+    var s = Date.now() / 1000 - t;
+    return s < 60 ? 'just now' : relTime(t);
+  }
+  function syncFetchAge() {
+    fetchAge.textContent = ageText(fetchedAt);
+    fetchBtn.title = 'Download new commits from every remote (git fetch --all)\nLast fetched: ' +
+      (fetchedAt ? absTime(fetchedAt) : 'never');
+  }
+  setInterval(function () { if (!fetchBtn.hidden) syncFetchAge(); }, 30000);
+
+  var changes = new UI.ChangesPanel({
+    el: changesEl,
+    isHidden: function () { return tabHidden; },
+    getJSON: fetchJSON,
+    post: gitOp,
+    toast: toast,
+    diffMode: function () { return prefs.diffMode; },
+    setDiffMode: function (m) { savePrefs({ diffMode: m }); },
+    openFile: openFile,
+    onChanged: function () { reloadAll(true); },
+    onClose: function () { closeChanges(); },
+    onCount: function (n, st, err) {
+      if (err) { // e.g. a bare repository: there is nothing to commit
+        if (err.status === 400) { changesBtn.hidden = true; fetchBtn.hidden = true; }
+        return;
+      }
+      changesBtn.hidden = false;
+      changesCount.hidden = !n;
+      changesCount.textContent = n > 999 ? '999+' : String(n);
+      changesBtn.title = n ? plural(n, 'changed file') + ': commit, push, stash or discard them' :
+        (st.branch.ahead ? plural(st.branch.ahead, 'commit') + ' to push' : 'Nothing to commit');
+      changesBtn.classList.toggle('quiet', !n && !st.branch.ahead && !!st.branch.upstream);
+      fetchBtn.hidden = !st.remotes.length;
+      fetchedAt = st.fetchedAt;
+      syncFetchAge();
+    },
+  });
+  function refreshStatus() {
+    if (tabHidden) return Promise.resolve(null);
+    return changes.refresh(false);
+  }
+  function openChanges() {
+    if (!details.hidden) closeDetails();
+    changes.open();
+    schedule();
+  }
+  function closeChanges() {
+    changes.close();
+    viewport.focus({ preventScroll: true });
+    schedule();
+  }
+  changesBtn.addEventListener('click', function () { if (changes.isOpen()) closeChanges(); else openChanges(); });
+
+  var fetching = false;
+  function doFetch() {
+    if (fetching || fetchBtn.hidden) return;
+    fetching = true;
+    fetchBtn.classList.add('busy');
+    fetchBtn.disabled = true;
+    gitOp('fetch').then(function (res) {
+      fetchedAt = res.fetchedAt || Date.now() / 1000;
+      syncFetchAge();
+      toast('Fetched from ' + plural((changes.st && changes.st.remotes.length) || 1, 'remote'));
+      reloadAll(true);
+      refreshStatus();
+    }, function (err) {
+      UI.alert('Fetch failed', err.message);
+    }).then(function () {
+      fetching = false;
+      fetchBtn.classList.remove('busy');
+      fetchBtn.disabled = false;
+    });
+  }
+  fetchBtn.addEventListener('click', doFetch);
+  // the working tree has no change events: look when the user comes back
+  window.addEventListener('focus', function () { refreshStatus(); });
+  document.addEventListener('visibilitychange', function () {
+    reportVisibility();
+    if (!document.hidden) refreshStatus();
+  });
+  // a page nobody sees (another tab of the window, a minimized window) lets the
+  // server stop polling the repository; it catches up as soon as it is shown
+  var reportedVisible = true, visibilitySeq = 0;
+  function reportVisibility() {
+    var visible = !tabHidden && !document.hidden;
+    if (visible === reportedVisible || SHOT) return;
+    reportedVisible = visible;
+    // numbered: after a quick hide/show the server keeps the newest, whatever arrives last
+    postJSON('api/visibility', { page: PAGE_ID, visible: visible, seq: ++visibilitySeq }).catch(function () {
+      if (visible) reportedVisible = false; // try again on the next change
+    });
+  }
+
   // -------------------------------------------------------- live updates
   var PAGE_ID = Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
   var lostTimer = 0;
   var lostShown = false;
   function connectEvents() {
     if (!window.EventSource) return;
-    var es = new EventSource('api/events?page=' + PAGE_ID);
+    var es = new EventSource('api/events?page=' + PAGE_ID + (FRAMED ? '&framed=1' : ''));
     // baseline: the refs the page was built from; 'hello' on (re)connect only
     // matters if something changed in between
     var lastSig = S.meta && S.meta.signature || null;
@@ -1813,6 +2228,7 @@
         if (result === 'applied') {
           lastSig = sig; // only now: a failed refresh is retried below
           toast('Repository changed — graph updated');
+          refreshStatus();
         } else if (result === 'failed') {
           retryTimer = setTimeout(function () { changed({ data: sig }); }, 3000);
         }
@@ -1820,7 +2236,13 @@
     }
     es.addEventListener('hello', changed);
     es.addEventListener('refs', changed);
+    // another gitgraph joined this window: the shell opens it as a tab
+    es.addEventListener('addtab', function (ev) {
+      try { window.parent.postMessage({ gitgraph: 'addtab', url: JSON.parse(ev.data).url }, '*'); } catch (e) { /* ignore */ }
+    });
     es.addEventListener('open', function () {
+      // a new stream starts out "visible" on the server: say again if this page is hidden
+      if (!reportedVisible) { reportedVisible = true; reportVisibility(); }
       clearTimeout(lostTimer);
       lostTimer = 0;
       if (lostShown) { lostShown = false; toastEl.hidden = true; }
@@ -1829,7 +2251,12 @@
       if (lostTimer) return; // EventSource retries every second; keep the first timer
       lostTimer = setTimeout(function () {
         lostTimer = 0;
-        if (es.readyState !== 1) { lostShown = true; toast('gitgraph server stopped — rerun gitgraph to reconnect', 600000); }
+        if (es.readyState === 1) return;
+        // really gone? (a sleeping laptop or a busy server only looks like it)
+        fetch('favicon.svg', { cache: 'no-store' }).then(function () { /* alive: EventSource reconnects */ }, function () {
+          es.close();
+          serverGone();
+        });
       }, 4000);
     });
     // Tell the server this page is really going away (closed or reloaded), so
@@ -1839,15 +2266,43 @@
     });
   }
 
+  // The gitgraph process ended (its terminal was closed or Ctrl+C): its tab
+  // goes away, and so does a window that only showed this repository.
+  function serverGone() {
+    if (FRAMED) { window.parent.postMessage({ gitgraph: 'gone' }, '*'); return; }
+    try { window.close(); } catch (e) { /* not a window we may close */ }
+    setTimeout(function () { // still here: a normal browser tab
+      lostShown = true;
+      toast('gitgraph server stopped — rerun gitgraph to reconnect', 600000);
+    }, 300);
+  }
+
+  // messages from the window shell (shell.js)
+  if (FRAMED) {
+    window.addEventListener('message', function (e) {
+      if (e.source !== window.parent || !e.data || typeof e.data !== 'object') return;
+      var m = e.data;
+      if (m.gitgraph === 'prefs' && m.prefs) applyPrefs(m.prefs);
+      else if (m.gitgraph === 'visible') {
+        tabHidden = !m.visible;
+        reportVisibility();
+        if (!tabHidden) { refreshStatus(); schedule(); viewport.focus({ preventScroll: true }); }
+      } else if (m.gitgraph === 'focus') viewport.focus({ preventScroll: true });
+    });
+  }
+
   // ---------------------------------------------------------------- boot
+  var prefsReady = fetchJSON('api/prefs').then(applyPrefs, function () { /* defaults */ });
   fetchJSON('api/meta').then(function (meta) {
     var d = meta.defaults;
     S.opts = { order: d.order, scope: d.scope, remotes: d.remotes, tags: d.tags };
-    S.meta = meta; // enough for load(): start the history request before the ref bookkeeping
-    load(false);
     applyMeta(meta);
-    connectEvents();
-    viewport.focus({ preventScroll: true });
+    return prefsReady.then(function () {
+      load(false);
+      if (!SHOT) connectEvents();
+      refreshStatus();
+      viewport.focus({ preventScroll: true });
+    });
   }).catch(function (err) {
     loadingEl.hidden = true;
     emptyEl.hidden = false;
@@ -1856,7 +2311,8 @@
 
   // test/debug hook (used by the automated UI checks)
   window.__gitgraph = {
-    state: S, select: select, selectSha: selectSha, openPicker: openPicker, reload: reloadAll, showTooltip: showTooltip, X: X, Y: Y, render: render,
+    state: S, select: select, selectSha: selectSha, showTooltip: showTooltip, X: X, Y: Y, render: render,
+    changes: changes, openChanges: openChanges, openPicker: openPicker, prefs: prefs, refreshStatus: refreshStatus, reload: reloadAll,
     data: function () { return D; },
     dot: function (r) { // client coordinates of a commit dot
       var rect = bodyEl.getBoundingClientRect();

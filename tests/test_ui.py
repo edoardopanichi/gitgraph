@@ -106,7 +106,11 @@ def ui_server(demo_repo):
     t.join(5)
 
 
-def run_plan(srv, plan, query=""):
+def run_plan(srv, plan, query="", query_path=None, allow_logs=None):
+    """Run ``plan`` on the page (srv.url + query), or on another path of the server.
+
+    allow_logs: a regular expression for console messages the check expects
+    (an HTTP error the page shows to the user, say)."""
     shots = os.environ.get("GITGRAPH_SHOTS")
     if shots:
         os.makedirs(shots, exist_ok=True)
@@ -115,7 +119,8 @@ def run_plan(srv, plan, query=""):
         json.dump(plan, fh)
     try:
         out = subprocess.run(
-            NODE + [os.path.join(E2E, "cdp.mjs"), CHROME, srv.url + query, path] + ([shots] if shots else []),
+            NODE + [os.path.join(E2E, "cdp.mjs"), CHROME,
+                    ("http://127.0.0.1:%d%s" % (srv.port, query_path)) if query_path else srv.url + query, path] + ([shots] if shots else []),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180,
         )
     finally:
@@ -123,8 +128,15 @@ def run_plan(srv, plan, query=""):
     assert out.stdout, out.stderr.decode("utf-8", "replace")[-2000:]
     data = json.loads(out.stdout.decode("utf-8"))
     assert "error" not in data, data
-    assert data["logs"] == [], data["logs"]
+    logs = [line for line in data["logs"] if not (allow_logs and re.search(allow_logs, line))]
+    assert logs == [], data["logs"]
     return data["results"]
+
+
+@pytest.fixture(autouse=True)
+def _no_saved_prefs(fresh_prefs):
+    """Every check starts from the default settings (the theme toggle saves one)."""
+    yield
 
 
 LOADED = "window.__gitgraph && !__gitgraph.state.loading && document.querySelectorAll('.rows .row').length > 0"
@@ -186,19 +198,17 @@ def test_every_feature_renders_cleanly(ui_server, demo_repo, width, height, them
         {"key": "Escape"}, {"wait": 200},
         # branch picker: "b" opens it with the cursor in its search box
         {"key": "b"}, {"wait": 200},
-        {"eval": "!document.getElementById('scope-pop').hidden && document.activeElement.id", "name": "pickerFocus"},
+        {"eval": "!!document.querySelector('.picker-pop') && document.activeElement.className", "name": "pickerFocus"},
         {"eval": "Array.prototype.map.call(document.querySelectorAll('.pick-pill'), function (b) { return b.textContent; }).join(',')",
          "name": "quick"},
         audit("picker"), shot(tag + "-6-picker"),
         {"type": "port"}, {"wait": 200},
-        {"eval": "Array.prototype.map.call(document.querySelectorAll('.pick-item'), function (b) { return b.textContent; }).join(',')",
+        {"eval": "Array.prototype.map.call(document.querySelectorAll('.pk-list .ref-name'), function (b) { return b.textContent; }).join(',')",
          "name": "pickerFound"},
         audit("picker-search"), shot(tag + "-7-picker-search"),
         {"key": "Escape"}, {"wait": 100},
-        {"eval": "document.getElementById('scope-find').value + '|' + document.getElementById('scope-pop').hidden", "name": "afterEsc1"},
-        {"key": "Escape"}, {"wait": 100},
-        {"eval": "document.getElementById('scope-pop').hidden && document.activeElement.id", "name": "afterEsc2"},
-        # the graph's keys work again with the focus back on the picker button
+        {"eval": "!document.querySelector('.picker-pop')", "name": "afterEsc"},
+        # the graph's keys work again once the picker is closed
         {"key": "/"}, {"wait": 100},
         {"eval": "document.activeElement.id", "name": "afterPickerSlash"},
         {"key": "Escape"}, {"wait": 100},
@@ -220,11 +230,10 @@ def test_every_feature_renders_cleanly(ui_server, demo_repo, width, height, them
     assert res["helpShown"] is True
     assert res["helpFocus"] == "help-card"
     assert res["themeAfterToggle"] == ("dark" if theme == "light" else "light")
-    assert res["pickerFocus"] == "scope-find"
+    assert res["pickerFocus"] == "pk-filter"
     assert res["quick"] == "main,development"  # only the common names that exist
     assert res["pickerFound"] == "feature/port-sides"
-    assert res["afterEsc1"] == "|false"  # the first Escape clears the search
-    assert res["afterEsc2"] == "scope"  # the second closes the list
+    assert res["afterEsc"] is True  # Escape closes the list
     assert res["afterPickerSlash"] == "search"
     check_audits(res)
 
@@ -232,10 +241,10 @@ def test_every_feature_renders_cleanly(ui_server, demo_repo, width, height, them
 def test_single_branch_filter_and_order(ui_server, demo_repo):
     plan = {"width": 1280, "height": 800, "steps": [
         {"until": LOADED, "timeout": 60000},
-        {"eval": "document.getElementById('scope').click(); 1"}, {"wait": 100},
+        {"eval": "document.getElementById('picker').click(); 1"}, {"wait": 100},
         {"type": "port-sides"}, {"wait": 100}, {"key": "Enter"},
         {"wait": 300},
-        {"eval": "document.getElementById('scope-label').textContent", "name": "label"},
+        {"eval": "document.getElementById('picker-label').textContent", "name": "label"},
         {"until": LOADED, "timeout": 30000},
         {"eval": "__gitgraph.data().n", "name": "n"},
         audit("branch-filter"), shot("filter-single-branch"),
@@ -363,6 +372,38 @@ def test_profile_pictures_replace_initials(demo_repo):
     check_audits(res)
 
 
+def test_history_split_inside_utf8_and_trailer(ui_server):
+    """Feed the browser exact byte boundaries independently of HTTP buffering."""
+    split_stream = r"""
+    (function () {
+      var real = window.fetch;
+      window.fetch = function (url, opts) {
+        if (!url.startsWith('api/log?')) return real(url, opts);
+        var text = ['a'.repeat(40), '', '1', '2', 'Zoë', 'a@example.com',
+                    'x'.repeat(2048) + '🚀\x1fmore'].join('\x1f') + '\n\x1eEND\t0\n';
+        var bytes = new TextEncoder().encode(text);
+        return Promise.resolve(new Response(new ReadableStream({
+          start: function (out) {
+            for (var i = 0; i < bytes.length; i += 3) out.enqueue(bytes.slice(i, i + 3));
+            out.close();
+          }
+        })));
+      };
+      document.getElementById('toggle-tags').click();
+    })()
+    """
+    res = run_plan(ui_server, {"steps": [
+        {"until": LOADED, "timeout": 30000},
+        {"eval": split_stream, "name": "stream"},
+        {"until": "!__gitgraph.state.loading && __gitgraph.data().n === 1", "timeout": 5000},
+        {"eval": "__gitgraph.data().subj[0]", "name": "subject"},
+        {"eval": "__gitgraph.data().author[0]", "name": "author"},
+        {"eval": "__gitgraph.data().ended && !__gitgraph.data().error", "name": "ok"},
+    ]})
+    assert res["ok"] and res["author"] == "Zoë"
+    assert res["subject"] == "x" * 2048 + "🚀\x1fmore"
+
+
 @pytest.fixture(scope="module")
 def long_server(tmp_path_factory):
     """600 commits on two branches (made with fast-import: one git call)."""
@@ -378,8 +419,6 @@ def long_server(tmp_path_factory):
         if i:
             lines.append("from :%d" % parent)
         lines.append("")
-    for i in range(80):  # enough branches for the picker's list to scroll
-        lines += ["reset refs/heads/topic-%02d" % i, "from :%d" % (10 + i * 7), ""]
     subprocess.run(["git", "-C", str(r.path), "fast-import", "--quiet"], input="\n".join(lines).encode(),
                    check=True, env=r.env)
     r.git("checkout", "-q", "-f", "main")
@@ -420,86 +459,6 @@ REBUILT = """(function () {
 })()"""
 
 
-# the picker's highlighted entry is fully inside the visible part of the list
-ACTIVE_IN_VIEW = """(function () {
-  var a = document.querySelector('.pick-item.active'), l = document.getElementById('scope-list');
-  if (!a) return 'no active item';
-  var r = a.getBoundingClientRect(), q = l.getBoundingClientRect();
-  return r.top >= q.top - 0.5 && r.bottom <= q.bottom + 0.5 ? true : [r.top, r.bottom, q.top, q.bottom].join(' ');
-})()"""
-# a point dy px from the top of the first entry that is fully visible in the list
-FIRST_VISIBLE = """(function (dy) {
-  var l = document.getElementById('scope-list').getBoundingClientRect(), best = null;
-  document.querySelectorAll('.pick-item').forEach(function (el) { var r = el.getBoundingClientRect(); if (!best && r.top >= l.top) best = r; });
-  return JSON.stringify([best.left + 40, best.top + 8 - dy]);
-})"""
-# the centre of the last entry that is fully visible in the list
-LAST_VISIBLE = """(function (dy) {
-  var l = document.getElementById('scope-list').getBoundingClientRect(), best = null;
-  document.querySelectorAll('.pick-item').forEach(function (el) { var r = el.getBoundingClientRect(); if (r.bottom <= l.bottom) best = r; });
-  return JSON.stringify([best.left + 40, best.top + best.height / 2 + dy]);
-})"""
-
-
-def test_picker_keyboard_mouse_and_focus(long_server):
-    """The highlighted entry stays in view, hovering does not scroll, Escape always closes the list."""
-    pop_hidden = "document.getElementById('scope-pop').hidden"
-    steps = [{"until": LOADED, "timeout": 60000}, {"key": "b"}, {"wait": 200},
-             {"eval": "document.querySelectorAll('.pick-item').length", "name": "items"}]
-    steps += [{"key": "ArrowDown"}] * 40 + [{"eval": ACTIVE_IN_VIEW, "name": "view:down40"}]
-    steps += [{"key": "ArrowUp"}] * 25 + [{"eval": ACTIVE_IN_VIEW, "name": "view:up25"}]
-    steps += [
-        {"key": "PageDown"}, {"eval": ACTIVE_IN_VIEW, "name": "view:pageDown"},
-        {"key": "PageUp"}, {"eval": ACTIVE_IN_VIEW, "name": "view:pageUp"},
-        {"key": "Home"}, {"eval": "document.getElementById('scope-list').scrollTop = 0; 1"},
-        # hover the last entry in view: it becomes the active one and the list stays put
-        {"eval": "document.getElementById('scope-list').scrollTop", "name": "scrollBefore"},
-        {"moveEval": LAST_VISIBLE + "(-2)"}, {"wait": 50}, {"moveEval": LAST_VISIBLE + "(0)"}, {"wait": 50},
-        {"moveEval": LAST_VISIBLE + "(2)"}, {"wait": 50},
-        {"eval": "document.getElementById('scope-list').scrollTop", "name": "scrollAfter"},
-        {"eval": ACTIVE_IN_VIEW, "name": "view:hover"},
-        # scrolled down, hovering the first entry in view (near the top edge) does not scroll either
-        {"eval": "document.getElementById('scope-list').scrollTop = 600; document.getElementById('scope-list').scrollTop",
-         "name": "scrollTopBefore"},
-        {"moveEval": FIRST_VISIBLE + "(-4)"}, {"wait": 50}, {"moveEval": FIRST_VISIBLE + "(-3)"}, {"wait": 50},
-        {"moveEval": FIRST_VISIBLE + "(-2)"}, {"wait": 50}, {"moveEval": FIRST_VISIBLE + "(-1)"}, {"wait": 50},
-        {"eval": "document.getElementById('scope-list').scrollTop", "name": "scrollTopAfter"},
-        # a live refresh keeps the list where the user scrolled it
-        {"eval": "document.getElementById('scope-list').scrollTop = 1200; __gitgraph.reload(true)", "name": "reloaded"},
-        {"wait": 300},
-        {"eval": "document.getElementById('scope-list').scrollTop", "name": "scrollAfterRefresh"},
-        {"eval": "!document.getElementById('scope-pop').hidden", "name": "openAfterRefresh"},
-        {"eval": "document.getElementById('scope-list').scrollTop = 0; 1"},
-        # a click on the "Show in graph" caption keeps the focus in the search box
-        {"clickEval": "(function () { var r = document.querySelector('.pick-quick-label').getBoundingClientRect();"
-                      " return JSON.stringify([r.left + 5, r.top + r.height / 2]); })()"},
-        {"eval": "document.activeElement.id", "name": "focusAfterCaption"},
-        {"key": "Escape"}, {"wait": 50}, {"eval": pop_hidden, "name": "closedByEscape"},
-        {"eval": "document.getElementById('scope-find').getAttribute('aria-expanded')", "name": "ariaClosed"},
-        # Escape on a quick button closes too, and does not also clear the graph's selection
-        {"eval": "__gitgraph.select(3); 1"}, {"key": "b"}, {"wait": 100},
-        {"eval": "document.querySelector('.pick-pill').focus(); 1"},
-        {"key": "Escape"}, {"wait": 50}, {"eval": pop_hidden, "name": "closedFromPill"},
-        {"eval": "__gitgraph.state.selected", "name": "selectionKept"},
-        # then the graph's keys work right away
-        {"key": "j"}, {"wait": 50}, {"eval": "__gitgraph.state.selected", "name": "afterJ"},
-        audit("picker-closed"),
-    ]
-    res = run_plan(long_server, {"width": 1100, "height": 600, "steps": steps})
-    assert res["items"] > 80
-    for k, v in res.items():
-        if k.startswith("view:"):
-            assert v is True, (k, v)
-    assert res["scrollAfter"] == res["scrollBefore"]
-    assert res["scrollTopBefore"] == 600 and res["scrollTopAfter"] == 600
-    assert res["reloaded"] == "applied" and res["openAfterRefresh"] is True
-    assert res["scrollAfterRefresh"] == 1200
-    assert res["focusAfterCaption"] == "scope-find"
-    assert res["closedByEscape"] is True and res["ariaClosed"] == "false"
-    assert res["closedFromPill"] is True and res["selectionKept"] == 3
-    assert res["afterJ"] == 4
-    check_audits(res)
-
 
 def test_rows_are_reused_while_scrolling(long_server):
     """Scrolling rebuilds only the rows that come into view, and every row stays correct."""
@@ -517,7 +476,7 @@ def test_rows_are_reused_while_scrolling(long_server):
         {"eval": scroll + "(-28)"}, {"eval": ROWS_OK, "name": "ok:after-resize"},
         {"eval": REBUILT, "name": "rebuiltAfterResize"},
         # a scope with fewer commits than the window shows: the other rows are hidden
-        {"eval": "__gitgraph.openPicker(); var f = document.getElementById('scope-find'); f.value = 'side';"
+        {"eval": "__gitgraph.openPicker(); var f = document.querySelector('.pk-filter'); f.value = 'side';"
                  " f.dispatchEvent(new Event('input')); 1"},
         {"key": "Enter"}, {"wait": 300}, {"until": LOADED, "timeout": 30000},
         {"eval": "__gitgraph.data().n", "name": "sideN"},
