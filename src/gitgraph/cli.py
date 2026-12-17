@@ -359,7 +359,7 @@ def serve(args: argparse.Namespace, repo: str) -> int:
                     as_tab()  # the browser got server.launch_url: keep that link valid
                 launched["how"] = how
                 opened.set()
-                if kind == "app" and app_exe:
+                if kind == "app" and app_exe and lease:
                     time.sleep(3.0)  # after the window is up: nothing competes with the first paint
                     appwindow.keep_browser_warm(app_exe)
             finally:

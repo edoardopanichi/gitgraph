@@ -338,6 +338,25 @@ def test_panel_resize_full_width_checkout_and_pull_menu(served, project):
     check_audit(res)
 
 
+def test_first_load_asks_for_the_history_once_and_menu_keys(served, project):
+    res = run_plan(served, {"width": 1280, "height": 800, "steps": [
+        {"until": LOADED},
+        {"eval": "JSON.stringify(performance.getEntriesByType('resource').map(function (e) { return e.name; })"
+                 ".filter(function (n) { return /api\\/(log|meta|prefs)/.test(n); }))", "name": "requests"},
+        {"until": "!document.getElementById('sync').hidden"},
+        {"eval": js_click('#fetch-menu')}, {"wait": 100},
+        {"eval": "document.activeElement.dataset.mode", "name": "focus0"},
+        {"key": "ArrowDown"}, {"eval": "document.activeElement.dataset.mode", "name": "focus1"},
+        {"key": "Escape"}, {"wait": 100},
+        {"eval": "!document.querySelector('.sync-pop')", "name": "closed"},
+    ]})
+    requests = json.loads(res["requests"])
+    logs = [r for r in requests if "/api/log?" in r]
+    assert len(logs) == 1 and "initial=" in logs[0], requests  # boot.js asked, app.js reused it
+    assert sum("/api/meta" in r for r in requests) == 1 and sum("/api/prefs" in r for r in requests) == 1
+    assert (res["focus0"], res["focus1"], res["closed"]) == ("fetch", "pull", True)
+
+
 SECOND = """
 import sys, threading, time
 sys.path.insert(0, sys.argv[1])

@@ -458,7 +458,8 @@ def pull(repo: str) -> Dict[str, object]:
         raise OpError("a %s is in progress: finish or abort it first" % busy)
     before = br["oid"]  # type: ignore[index]
     out = _check(run(repo, ["pull", "--no-edit", "--no-stat"], timeout_s=300, network=True,
-                     env={"GIT_MERGE_AUTOEDIT": "no"}), "git pull")
+                     env={"GIT_MERGE_AUTOEDIT": "no", "GIT_EDITOR": ":", "GIT_SEQUENCE_EDITOR": ":"}),
+                 "git pull")
     after = gitdata.run_git(repo, ["rev-parse", "--verify", "-q", "HEAD"]).decode("ascii", "replace").strip()
     message = ("%s is already up to date" if after == before else "Pulled into %s") % br["head"]  # type: ignore[index]
     return {"ok": True, "message": message, "fetchedAt": fetched_at(repo),

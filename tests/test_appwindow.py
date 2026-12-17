@@ -69,6 +69,7 @@ def test_reaper_quits_the_browser_after_the_idle_time(tmp_path, monkeypatch):
     quit_pids = []
     monkeypatch.setattr(appwindow, "browser_pids", lambda profile: [4242] if profile == "P" else [])
     monkeypatch.setattr(appwindow, "_quit_browser", quit_pids.append)
+    monkeypatch.setattr(appwindow, "has_windows", lambda pid: False)
     leases = iter([1, 1, 0, 0, 0, 0, 0, 0])
     monkeypatch.setattr(appwindow, "live_leases", lambda: next(leases))
     t = FakeTime()
@@ -99,6 +100,42 @@ def test_reaper_waits_while_gitgraph_runs_and_yields_to_a_newer_one(tmp_path, mo
         assert fh.read() == "999999"  # the newer reaper's file is left alone
 
 
+def test_reaper_checks_again_right_before_quitting(tmp_path, monkeypatch):
+    """A gitgraph that starts while the reaper looks for the browser keeps it."""
+    monkeypatch.setenv("GITGRAPH_CACHE_DIR", str(tmp_path))
+    quit_pids = []
+    monkeypatch.setattr(appwindow, "_quit_browser", quit_pids.append)
+    monkeypatch.setattr(appwindow, "has_windows", lambda pid: pid == 2)
+    found = []
+    monkeypatch.setattr(appwindow, "browser_pids", lambda profile: found.append(1) or [1, 2, 3])
+    # idle at first; a gitgraph starts during the first search; later idle again
+    leases = iter([0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0])
+    monkeypatch.setattr(appwindow, "live_leases", lambda: next(leases))
+    t = FakeTime()
+    appwindow.reap("P", 15, check_every_s=15, sleep=t.sleep, clock=t.clock)
+    assert len(found) == 2  # the first attempt was dropped
+    assert quit_pids == [1, 3]  # never the one showing a window
+
+
+def test_lease_of_a_reused_process_number_is_stale(tmp_path, monkeypatch):
+    monkeypatch.setenv("GITGRAPH_CACHE_DIR", str(tmp_path))
+    lease = appwindow.take_lease()
+    started = appwindow.process_started(os.getpid())
+    if started is None:
+        pytest.skip("process start times are not read on this OS")
+    assert appwindow.live_leases() == 1
+    with open(lease, "w") as fh:  # the number now belongs to a process started earlier
+        fh.write("%.3f" % (started - 3600))
+    assert appwindow.live_leases() == 0 and not os.path.exists(lease)
+
+
+def test_unreadable_lease_folder_counts_as_busy(tmp_path, monkeypatch):
+    monkeypatch.setenv("GITGRAPH_CACHE_DIR", str(tmp_path))
+    assert appwindow.live_leases() == 0  # no folder: nothing runs
+    (tmp_path / "leases").write_text("not a folder")
+    assert appwindow.live_leases() == 1
+
+
 def test_keep_warm_is_off_in_tests_and_when_a_reaper_runs(tmp_path, monkeypatch):
     monkeypatch.setenv("GITGRAPH_CACHE_DIR", str(tmp_path))
     started = []
@@ -107,12 +144,12 @@ def test_keep_warm_is_off_in_tests_and_when_a_reaper_runs(tmp_path, monkeypatch)
     monkeypatch.setenv("GITGRAPH_KEEP_BROWSER", "1")
     monkeypatch.setattr(sys, "platform", "linux")
     with open(os.path.join(str(tmp_path), "reaper.pid"), "w") as fh:
-        fh.write(str(os.getpid()))  # a live reaper
-    assert appwindow.keep_browser_warm("chrome") is False and not started
+        fh.write(str(os.getpid()))  # a live reaper: the browser is still asked, no second reaper
+    assert appwindow.keep_browser_warm("chrome") is True
+    assert started == [["chrome", "--user-data-dir=" + appwindow.profile_dir(), "--no-startup-window"]]
     os.remove(os.path.join(str(tmp_path), "reaper.pid"))
     assert appwindow.keep_browser_warm("chrome") is True
-    assert started[0] == ["chrome", "--user-data-dir=" + appwindow.profile_dir(), "--no-startup-window"]
-    assert started[1][0] == sys.executable and started[1][-1] == "60.0"
+    assert started[2][0] == sys.executable and started[2][-1] == "60.0"
 
 
 def test_browser_pids_finds_the_main_process(tmp_path):

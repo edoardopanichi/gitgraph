@@ -54,7 +54,7 @@ see below.
   example because of local changes), nothing changes and gitgraph shows git's reason.
 - **Fetch** button (`Shift+F`) with the time of the last fetch. Its arrow menu turns it into a
   **Pull** button (`git pull` into the current branch, as your git settings say: merge, rebase
-  or fast-forward only); the choice is remembered.
+  or fast-forward only); the choice is remembered. `Shift+F` always fetches.
 - The commit details and the commit panel can be **dragged wider or narrower** at their left
   edge (double-click: default width), and widened over the whole window with the button next
   to the close button.

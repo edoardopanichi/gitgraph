@@ -236,7 +236,7 @@ mark { background: color-mix(in srgb, #facc15 55%, transparent); color: inherit;
 
 /* ---------- details panel ---------- */
 .details {
-  flex: 0 0 clamp(320px, 38vw, 520px); max-width: calc(100% - 160px); border-left: 1px solid var(--border); background: var(--panel);
+  flex: 0 0 clamp(320px, 38vw, 520px); max-width: calc(100% - 300px); border-left: 1px solid var(--border); background: var(--panel);
   display: flex; flex-direction: column; min-height: 0; position: relative;
   min-width: 0; /* long file names must not widen the panel (it would move the graph) */
 }

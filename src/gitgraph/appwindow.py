@@ -49,9 +49,22 @@ def profile_dir() -> str:
 
 
 def _detached() -> dict:
+    # cwd: a long-lived process must not hold on to the folder gitgraph was started in
+    # (usually the repository: Windows could not delete or rename it meanwhile)
     if os.name == "nt":
-        return {"creationflags": 0x08000000 | 0x00000200}  # CREATE_NO_WINDOW | NEW_PROCESS_GROUP
-    return {"start_new_session": True}
+        return {"creationflags": 0x08000000 | 0x00000200,  # CREATE_NO_WINDOW | NEW_PROCESS_GROUP
+                "cwd": neutral_cwd()}
+    return {"start_new_session": True, "cwd": neutral_cwd()}
+
+
+def neutral_cwd() -> str:
+    """A working folder for processes that outlive gitgraph: the cache folder."""
+    folder = cache_dir()
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except OSError:
+        return os.path.expanduser("~")
+    return folder
 
 
 # ---------------------------------------------------------------- processes
@@ -80,6 +93,38 @@ def pid_alive(pid: int) -> bool:
     except PermissionError:
         return True
     return True
+
+
+def process_started(pid: int) -> Optional[float]:
+    """When process ``pid`` started (seconds; comparable with time.time()), or None if
+    unknown. Tells a live process from a later one that got the same number."""
+    try:
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            handle = kernel32.OpenProcess(0x1000, False, pid)
+            if not handle:
+                return None
+            try:
+                times = [wintypes.FILETIME() for _ in range(4)]
+                if not kernel32.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
+                    return None
+                ticks = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+                return ticks / 1e7 - 11644473600.0  # FILETIME epoch is 1601
+            finally:
+                kernel32.CloseHandle(handle)
+        if os.path.isdir("/proc"):
+            with open("/proc/%d/stat" % pid, "rb") as fh:
+                fields = fh.read().rsplit(b")", 1)[1].split()
+            with open("/proc/stat", "rb") as fh:
+                boot = next(float(line.split()[1]) for line in fh if line.startswith(b"btime"))
+            return boot + int(fields[19]) / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError, StopIteration, AttributeError):
+        return None
+    return None
 
 
 def browser_pids(profile: str) -> List[int]:
@@ -145,13 +190,16 @@ def _lease_dir() -> str:
 
 
 def take_lease() -> Optional[str]:
-    """Mark this process as using the app browser (removed by :func:`drop_lease`)."""
+    """Mark this process as using the app browser (removed by :func:`drop_lease`).
+    The file holds the process's start time, so a later process with the same
+    number (Windows reuses them quickly) is not mistaken for it."""
     folder = _lease_dir()
     path = os.path.join(folder, str(os.getpid()))
+    started = process_started(os.getpid())
     try:
         os.makedirs(folder, exist_ok=True)
         with open(path, "w", encoding="ascii") as fh:
-            fh.write(str(os.getpid()))
+            fh.write("%.3f" % started if started is not None else "")
     except OSError:
         return None
     return path
@@ -166,19 +214,40 @@ def drop_lease(path: Optional[str]) -> None:
 
 
 def live_leases() -> int:
-    """gitgraph processes using the app browser now (stale lease files are removed)."""
+    """gitgraph processes using the app browser now (stale lease files are removed).
+    A folder that cannot be read counts as busy: never quit a browser in doubt."""
     folder = _lease_dir()
     try:
         names = os.listdir(folder)
-    except OSError:
+    except FileNotFoundError:
         return 0
+    except OSError:
+        return 1
     live = 0
     for name in names:
-        if name.isdigit() and pid_alive(int(name)):
+        path = os.path.join(folder, name)
+        if name.isdigit() and _lease_live(int(name), path):
             live += 1
         else:
-            drop_lease(os.path.join(folder, name))
+            drop_lease(path)
     return live
+
+
+def _lease_live(pid: int, path: str) -> bool:
+    if not pid_alive(pid):
+        return False
+    try:
+        with open(path, encoding="ascii") as fh:
+            recorded = fh.read().strip()
+    except OSError:
+        return True  # being written right now
+    started = process_started(pid)
+    if not recorded or started is None:
+        return True
+    try:
+        return abs(float(recorded) - started) < 2.0
+    except ValueError:
+        return True
 
 
 # ---------------------------------------------------------------- warm browser
@@ -198,17 +267,19 @@ def keep_browser_warm(exe: str) -> bool:
     """Ask the running app browser to stay up without windows, and start the reaper
     that quits it later. Does nothing when a reaper already looks after it."""
     seconds = keep_s()
-    if not seconds or _reaper_running():
+    if not seconds:
         return False
     from .gitdata import child_env
 
     try:
+        # every time: the browser may have been restarted since the last request
         subprocess.Popen([exe, "--user-data-dir=" + profile_dir(), "--no-startup-window"],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          env=child_env(), **_detached())
-        subprocess.Popen([sys.executable, "-c", _REAPER_BOOT, profile_dir(), str(seconds)],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         **_detached())
+        if not _reaper_running():
+            subprocess.Popen([sys.executable, "-c", _REAPER_BOOT, profile_dir(), str(seconds)],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             **_detached())
     except OSError:
         return False
     return True
@@ -242,10 +313,16 @@ def reap(profile: str, seconds: float, check_every_s: float = _CHECK_EVERY_S,
             if idle_since is None:
                 idle_since = now
             if now - idle_since >= seconds:
-                if not live_leases():
-                    for pid in browser_pids(profile):
-                        _quit_browser(pid)
-                return
+                pids = browser_pids(profile)  # slow on Windows: a gitgraph may start meanwhile
+                for pid in pids:
+                    if live_leases():
+                        idle_since = None
+                        break
+                    if has_windows(pid):
+                        continue  # e.g. an older gitgraph's window: never close what is on screen
+                    _quit_browser(pid)
+                else:
+                    return
     finally:
         try:
             with open(path, encoding="ascii") as fh:
@@ -254,6 +331,29 @@ def reap(profile: str, seconds: float, check_every_s: float = _CHECK_EVERY_S,
                 os.remove(path)
         except OSError:
             pass
+
+
+def has_windows(pid: int) -> bool:
+    """Whether ``pid`` shows a window (Windows only; elsewhere: unknown, so False)."""
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    found = []
+    proc_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def visit(hwnd, _lparam):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and user32.IsWindowVisible(hwnd):
+            found.append(hwnd)
+            return False
+        return True
+
+    user32.EnumWindows(proc_type(visit), 0)
+    return bool(found)
 
 
 # ---------------------------------------------------------------- bring to front
@@ -312,11 +412,16 @@ def _raise_windows(title: str, timeout_s: float) -> bool:
         user32.ShowWindow(target, 9)  # SW_RESTORE
     if user32.SetForegroundWindow(target):
         return True
-    # Refused (the terminal that started us is no longer in front): a tapped Alt key
-    # counts as user input, after which Windows lets this process hand over the foreground.
-    user32.keybd_event(0x12, 0, 0, 0)
-    user32.keybd_event(0x12, 0, 2, 0)  # KEYEVENTF_KEYUP
-    return bool(user32.SetForegroundWindow(target))
+
+    # Refused: the user has moved on to another program meanwhile. Don't take the
+    # keyboard away from it; flash the taskbar button instead.
+    class FLASHWINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.UINT), ("hwnd", wintypes.HWND), ("dwFlags", wintypes.DWORD),
+                    ("uCount", wintypes.UINT), ("dwTimeout", wintypes.DWORD)]
+
+    info = FLASHWINFO(ctypes.sizeof(FLASHWINFO), target, 0x3 | 0xC, 0, 0)  # FLASHW_ALL | FLASHW_TIMERNOFG
+    user32.FlashWindowEx(ctypes.byref(info))
+    return False
 
 
 def _raise_mac() -> bool:

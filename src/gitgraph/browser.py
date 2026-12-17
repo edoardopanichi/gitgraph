@@ -467,6 +467,12 @@ def open_ui(url: str, mode: str = "app", on_fallback: Optional[Callable[[], Opti
             else:
                 kwargs["start_new_session"] = True
             try:
+                # the browser may outlive gitgraph (kept warm): not in the repository's folder
+                os.makedirs(cache_dir(), exist_ok=True)
+                kwargs["cwd"] = cache_dir()
+            except OSError:
+                pass
+            try:
                 proc = subprocess.Popen(
                     app_window_argv(exe, app_url or url),
                     stdin=subprocess.DEVNULL,

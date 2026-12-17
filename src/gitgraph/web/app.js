@@ -1776,7 +1776,7 @@
       case 'Enter': if (S.selected >= 0) { if (details.hidden) showDetails(S.selected); else closeDetails(); } break;
       case 'b': openPicker(); break;
       case 'C': if (!changesBtn.hidden) { if (changes.isOpen()) closeChanges(); else openChanges(); } break;
-      case 'F': doFetch(); break;
+      case 'F': doFetch('fetch'); break; // only ever fetches: a stray key must not merge
       case 'Escape':
         if (changes.isOpen()) closeChanges();
         else if (!details.hidden) closeDetails();
@@ -2219,7 +2219,7 @@
     grip.addEventListener('pointermove', function (e) {
       if (panelDrag !== key) return;
       var right = mainEl.getBoundingClientRect().right;
-      prefs[key] = Math.round(Math.max(PANEL_MIN, Math.min(mainEl.clientWidth - 160, right - e.clientX)));
+      prefs[key] = Math.round(Math.max(PANEL_MIN, Math.min(mainEl.clientWidth - 300, right - e.clientX)));
       applyPanelWidth(key);
       schedule();
     });
@@ -2267,9 +2267,9 @@
     var br = changes.st && changes.st.branch;
     var into = br && br.head ? 'into <b>' + esc(br.head) + '</b>' : 'into the current branch';
     var pop = UI.popover(fetchMenuBtn,
-      '<div class="it" data-mode="fetch" role="menuitemradio" aria-checked="' + (prefs.syncMode === 'fetch') + '">' + ICON_UI.fetch +
+      '<div class="it" data-mode="fetch" tabindex="0" role="menuitemradio" aria-checked="' + (prefs.syncMode === 'fetch') + '">' + ICON_UI.fetch +
       '<span>Fetch<small>Download new commits from every remote</small></span></div>' +
-      '<div class="it" data-mode="pull" role="menuitemradio" aria-checked="' + (prefs.syncMode === 'pull') + '">' + ICON_UI.pull +
+      '<div class="it" data-mode="pull" tabindex="0" role="menuitemradio" aria-checked="' + (prefs.syncMode === 'pull') + '">' + ICON_UI.pull +
       '<span>Pull<small>Fetch the upstream and bring it ' + into + '</small></span></div>',
       { cls: 'menu sync-pop' });
     pop.el.addEventListener('click', function (e) {
@@ -2282,6 +2282,19 @@
       }
       doFetch(it.dataset.mode);
     });
+    // keyboard: arrows move, Enter or Space chooses (Escape closes, as every popover)
+    var items = pop.el.querySelectorAll('[data-mode]');
+    pop.el.addEventListener('keydown', function (e) {
+      var i = Array.prototype.indexOf.call(items, document.activeElement);
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
+      } else if ((e.key === 'Enter' || e.key === ' ') && i >= 0) {
+        e.preventDefault();
+        items[i].click();
+      }
+    });
+    (pop.el.querySelector('[aria-checked="true"]') || items[0]).focus();
   });
   syncFetchButton();
   // the working tree has no change events: look when the user comes back
