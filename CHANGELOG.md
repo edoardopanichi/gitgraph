@@ -3,6 +3,12 @@
 Each release bumps `__version__`, which is what lets `pipx upgrade gitgraph` install it, and is
 tagged `vX.Y.Z` on `main`.
 
+## Unreleased
+
+- The server reads the body of a write request it refuses (wrong origin, not JSON) before
+  answering, so Windows no longer resets the connection before the client reads the answer
+  (seen as a flaky test on Windows CI).
+
 ## 2.1.0
 
 - **Faster start**: a new gitgraph window is handed straight to the browser that already
