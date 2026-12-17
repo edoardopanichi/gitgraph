@@ -155,6 +155,48 @@ Benchmark (`tests/perf/bench.py`, medians of 3 runs, v1.1.5 -> 2.0.0):
 
 Memory and scrolling did not improve much: they were already small.
 
+## 3c. Startup, verified for 2.1.0 (2026/12/17)
+
+`tests/e2e/launch_bench.mjs`: time from the `gitgraph` command to the window, the first rows
+and the fully loaded graph, with the real browser (medians of 5 runs after a warm-up).
+*Cold*: the browser is quit after each run. *Natural*: only the window is closed, 4 s after
+loading, as a user does; from the second run on the browser is still running (macOS: by
+itself; Windows and Linux: kept by gitgraph). Fully loaded ms, v2.0.0 -> 2.1.0:
+
+| | Windows | macOS | Ubuntu (XWayland, see below) |
+| --- | --- | --- | --- |
+| small repo, natural | 1050 -> 598 | 712 -> 512 | 526 -> 203 |
+| small repo, cold | 1207 -> 995 | 1154 -> 1119 | 524 -> 524 |
+| git/git, natural (first rows) | 1952 -> 1766 (654) | 1699 -> 1580 (570) | 1211 -> 1188 (754) |
+| git/git, cold | 2137 -> 1973 | 1909 -> 1960 | 1203 -> 1229 |
+
+What made the difference:
+- The browser kept running between launches (`--keep-alive-for-test`; `--disable-extensions`
+  would undo it). Closing the window by hand does not end it on Windows or Linux; the reaper
+  quits it after `GITGRAPH_KEEP_BROWSER` minutes (checked on Windows and Ubuntu, 20-60 s with
+  0.3 min).
+- The direct hand-over (`appwindow.hand_over`): starting the browser executable only to pass
+  the window on costs ~0.45 s on Windows and ~0.3 s on macOS. Checked: Windows; macOS 62/62
+  launches handed over, no new browser process, no extra window, also with a profile path over
+  the 104-byte socket limit; Ubuntu 10/10 plus a 116-byte path.
+- `api/meta` on Windows: four git calls of ~50 ms in a row became two (797 -> 550 ms into a
+  launch).
+
+Bugs the cross-system runs found (fixed): on Linux Chromium rewrites `/proc/<pid>/cmdline` as
+one space-joined string, so the reaper never found the browser; on macOS the browser can
+close the hand-over socket before gitgraph's `shutdown()`, which raised ENOTCONN and started a
+second browser with a stray window; the socket path must be the link's target, not the
+profile's link.
+
+Open: on Ubuntu with Chrome on native Wayland, the first window of a freshly started browser
+drew nothing for ~3-4 s (rows at 3.2-4.2 s, data in at ~0.5 s), in v2.0.0 as well; windows
+handed to a running browser and XWayland (`--ozone-platform=x11`) did not stall, and
+`--disable-gpu-vsync` did not help. That machine's lid was closed and its session locked,
+which may be the cause; check with the screen on.
+
+The test suite's own Chrome instances leave `com.google.Chrome.*` folders in the temporary
+folder (they are killed, not closed).
+
 ## 4. Windows: what to look at first
 
 ### Verified on Windows (2026/11/27)
