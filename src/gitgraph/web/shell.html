@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>gitgraph</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="shell">
+<!-- One gitgraph window, one tab per repository. Every tab is the page of its
+     own gitgraph process (its own port), shown in an iframe. -->
+<nav id="tabs" class="tabs" role="tablist" aria-label="Repositories" hidden></nav>
+<div id="frames" class="frames"></div>
+<script src="shell.js"></script>
+</body>
+</html>

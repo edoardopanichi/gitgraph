@@ -140,7 +140,7 @@ def test_commit_details(repo):
 
 def test_commit_files(repo):
     root = gitdata.commit_files(str(repo.path), repo.shas["root"])
-    assert root["files"] == [{"added": 1, "deleted": 0, "path": "a.txt"}]
+    assert root["files"] == [{"added": 1, "deleted": 0, "path": "a.txt", "status": "A"}]
     merge = gitdata.commit_files(str(repo.path), repo.shas["merge"])
     assert merge["merge"] is True
     assert {f["path"] for f in merge["files"]} == {"b.txt"}  # vs first parent
@@ -151,7 +151,17 @@ def test_commit_files_rename_and_binary(repo):
     sha = repo.commit("rename + binary", {"img.bin": b"\x00\x01\x02" * 50})
     files = {f["path"]: f for f in gitdata.commit_files(str(repo.path), sha)["files"]}
     assert files["renamed.txt"]["from"] == "a.txt"
+    assert files["renamed.txt"]["status"] == "R"
     assert files["img.bin"]["added"] is None
+    assert files["img.bin"]["status"] == "A"
+
+
+def test_commit_files_status_letters(repo):
+    repo.commit("base", {"keep.txt": "1\n", "gone.txt": "x\n"})
+    repo.git("rm", "-q", "gone.txt")
+    sha = repo.commit("modify, delete, add", {"keep.txt": "2\n", "new.txt": "n\n"})
+    files = {f["path"]: f["status"] for f in gitdata.commit_files(str(repo.path), sha)["files"]}
+    assert files == {"keep.txt": "M", "gone.txt": "D", "new.txt": "A"}
 
 
 def test_parse_numstat_z():
@@ -275,4 +285,4 @@ def test_blobless_clone_details_and_files(repo, tmp_path, monkeypatch):
     repo.git("-C", path, "checkout", "-q", "main")  # fetches the blobs of main's tree from the local "server"
     res = gitdata.commit_files(path, repo.shas["m2"])
     assert res["limited"] is False
-    assert res["files"] == [{"added": 1, "deleted": 0, "path": "c.txt"}]
+    assert res["files"] == [{"added": 1, "deleted": 0, "path": "c.txt", "status": "A"}]

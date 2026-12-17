@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -50,6 +51,10 @@ def build_parser(prog: str = "gitgraph") -> argparse.ArgumentParser:
     p.add_argument("-p", "--port", type=_port, default=0, help="port to listen on (default: random)")
     p.add_argument("--no-avatars", action="store_true",
                    help="don't show GitHub/GitLab profile pictures (initials only, no network)")
+    p.add_argument("--screenshot", metavar="FILE",
+                   help="save a PNG of the graph with a headless browser and exit (no window, no display needed)")
+    p.add_argument("--size", default="1600x1000", metavar="WxH", help="window size for --screenshot (default 1600x1000)")
+    p.add_argument("--theme", choices=("light", "dark"), help="theme for --screenshot")
     p.add_argument("--verbose", action="store_true", help="log HTTP requests")
     p.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     return p
@@ -124,9 +129,114 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
-def serve(args: argparse.Namespace, repo: str) -> int:
-    from .browser import can_use_launch_file, file_url, open_ui, write_launch_file
+def _post_json(port: int, path: str, body: Dict[str, object], timeout_s: float = 2.0):
+    import http.client
+    import json
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout_s)
+    try:
+        data = json.dumps(body).encode("utf-8")
+        conn.request("POST", path, body=data, headers={"Content-Type": "application/json",
+                                                       "Host": "127.0.0.1:%d" % port})
+        res = conn.getresponse()
+        raw = res.read()
+        return res.status, (json.loads(raw.decode("utf-8")) if raw and res.status == 200 else None)
+    finally:
+        conn.close()
+
+
+def try_join(url: str) -> bool:
+    """Ask an open gitgraph window to show ``url`` as a new tab.
+
+    The other server must first prove it knows the secret from its window file
+    (a program that took over a stale port gets nothing), then we answer its
+    challenge the same way. Stale window files are removed.
+    """
+    import hashlib
+    import hmac
+    import secrets as _secrets
+    from . import __version__
+    from .browser import window_entries
+
+    for path, entry in window_entries():
+        port, secret = entry.get("port"), entry.get("secret")
+        if entry.get("version") != __version__ or not isinstance(port, int) or not isinstance(secret, str):
+            continue
+        nonce = _secrets.token_urlsafe(18)
+        try:
+            status, hello = _post_json(port, "/join/hello", {"nonce": nonce})
+        except (OSError, ValueError):
+            try:
+                os.remove(path)  # nobody listens there any more
+            except OSError:
+                pass
+            continue
+        if status != 200 or not isinstance(hello, dict):
+            continue
+        proof = hmac.new(secret.encode(), nonce.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(proof.encode(), str(hello.get("proof", "")).encode()):
+            continue
+        challenge = str(hello.get("challenge", ""))
+        auth = hmac.new(secret.encode(), challenge.encode(), hashlib.sha256).hexdigest()
+        try:
+            status, _ = _post_json(port, "/join/tab", {"challenge": challenge, "auth": auth, "url": url})
+        except (OSError, ValueError):
+            continue
+        if status == 204:
+            return True
+    return False
+
+
+def screenshot(args: argparse.Namespace, repo: str) -> int:
+    """``--screenshot FILE``: render the page in a headless browser and save a PNG."""
+    import shutil
+    import tempfile
+    from .browser import file_url, find_chromium, write_launch_file
     from .server import GitGraphServer
+
+    m = re.match(r"^(\d{2,5})x(\d{2,5})$", args.size or "")
+    if not m:
+        print("gitgraph: --size must look like 1600x1000", file=sys.stderr)
+        return 2
+    exe = find_chromium()
+    if not exe:
+        print("gitgraph: --screenshot needs Chrome, Edge, Chromium, Brave or Vivaldi", file=sys.stderr)
+        return 1
+    out = os.path.abspath(args.screenshot)
+    server = GitGraphServer(repo, port=args.port, auto_exit=False, default_order=args.order,
+                            default_scope=args.scope, remotes=not args.no_remotes, tags=not args.no_tags,
+                            max_count=max(0, args.max_count), avatars=False)
+    threading.Thread(target=server.run, name="gitgraph-serve", daemon=True).start()
+    query = "shot=1" + ("&theme=" + args.theme if args.theme else "")
+    profile = tempfile.mkdtemp(prefix="gitgraph-shot-")
+    try:
+        launch = write_launch_file(server.launch_url + "?" + query, server.meta_name)
+        server.launch_file = launch
+        argv = [exe, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
+                "--no-default-browser-check", "--user-data-dir=" + profile,
+                "--window-size=%s,%s" % (m.group(1), m.group(2)),
+                "--virtual-time-budget=%d" % int(_env_float("GITGRAPH_SHOT_BUDGET_MS", 8000)),
+                "--screenshot=" + out, file_url(launch)]
+        if os.path.exists(out):
+            os.remove(out)
+        subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=180)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print("gitgraph: the headless browser failed: %s" % exc, file=sys.stderr)
+        return 1
+    finally:
+        server.shutdown()
+        shutil.rmtree(profile, ignore_errors=True)
+    if not os.path.exists(out):
+        print("gitgraph: no screenshot was written", file=sys.stderr)
+        return 1
+    print("gitgraph: saved %s" % out)
+    return 0
+
+
+def serve(args: argparse.Namespace, repo: str) -> int:
+    from .browser import can_use_launch_file, file_url, open_ui, write_launch_file, write_window_file
+    from .server import GitGraphServer
+    from . import __version__
 
     try:
         server = GitGraphServer(
@@ -174,6 +284,14 @@ def serve(args: argparse.Namespace, repo: str) -> int:
             server.lifetime.idle_s = server.lifetime.grace_s
         mode = "tab" if args.tab else "app"
         app_url = None
+        if mode == "app":
+            # this window takes later gitgraphs as tabs (written before the browser starts,
+            # so two launches at the same moment find each other)
+            server.app_mode = True
+            try:
+                server.window_file = write_window_file(server.port, server.join_secret, __version__)
+            except OSError:
+                pass
         if can_use_launch_file(mode):
             try:
                 server.launch_file = write_launch_file(server.launch_url, server.meta_name)
@@ -181,10 +299,38 @@ def serve(args: argparse.Namespace, repo: str) -> int:
             except OSError:
                 pass  # fall back to passing the one-time link directly
 
+        def joined() -> bool:
+            """Show this repository as a tab of a gitgraph window that is already open."""
+            nonlocal app_url
+            if mode != "app" or os.environ.get("GITGRAPH_NO_JOIN"):
+                return False
+            if not try_join(server.launch_url + "?tab=1"):
+                return False
+            deadline = time.monotonic() + _env_float("GITGRAPH_JOIN_TIMEOUT", 8.0)
+            while time.monotonic() < deadline:
+                if server.lifetime.ever_connected:
+                    return True
+                time.sleep(0.05)
+            # The other window did not take it in time: open our own, and make sure a
+            # late delivery of the old link cannot add a second copy anywhere.
+            server.fresh_launch_url()
+            server.forget_launch_file()
+            app_url = None
+            if can_use_launch_file(mode):
+                try:
+                    server.launch_file = write_launch_file(server.launch_url, server.meta_name)
+                    app_url = file_url(server.launch_file)
+                except OSError:
+                    pass
+            return False
+
         def launch() -> None:
             # In a thread: some openers (a $BROWSER command) only return when the
             # browser exits, and the page must be served meanwhile.
             try:
+                if joined():
+                    launched["how"] = "added as a tab to the open gitgraph window"
+                    return
                 kind, how = open_ui(server.launch_url, mode, on_fallback=fallback_to_tab, app_url=app_url)
                 if kind != "app":
                     as_tab()  # the browser got server.launch_url: keep that link valid
@@ -241,6 +387,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
     if args.verbose:
         print("gitgraph: repo resolved in %.0f ms" % ((time.monotonic() - t0) * 1000))
+    if args.screenshot:
+        return screenshot(args, repo)
     if not args.no_open and no_display():
         print("gitgraph: no display (DISPLAY/WAYLAND_DISPLAY not set): serving only, open the URL below "
               "in a browser; over SSH: ssh -L PORT:127.0.0.1:PORT, with -p PORT here", file=sys.stderr)

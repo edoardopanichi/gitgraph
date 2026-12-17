@@ -1,0 +1,328 @@
+"""Working-tree status and the operations behind the buttons (commit, push,
+fetch, stash, discard, checkout, open), on real repositories. Only git
+features of git 2.24 (Apple's git) are used, so this also runs there."""
+
+import os
+import subprocess
+import sys
+
+import pytest
+
+from conftest import _init
+from gitgraph import gitops
+
+
+@pytest.fixture
+def work(tmp_path):
+    """main with two commits, a bare "origin" it tracks, and a feature branch."""
+    origin = _init(tmp_path, "origin.git", bare=True)
+    r = _init(tmp_path, "work")
+    r.git("config", "user.name", "Alice Example")
+    r.git("config", "user.email", "alice@example.com")
+    r.commit("first", {"a.txt": "one\n", "src/app/main.c": "int main;\n", "docs/readme.md": "# r\n"})
+    r.commit("second", {"a.txt": "one\ntwo\n"})
+    r.git("remote", "add", "origin", str(origin.path))
+    r.git("push", "-q", "-u", "origin", "main")
+    r.origin = origin
+    return r
+
+
+def files(st):
+    return {f["path"]: f for f in st["files"]}
+
+
+def all_paths(repo):
+    return [f["path"] for f in gitops.status(str(repo.path))["files"]]
+
+
+def write(repo, name, text):
+    p = repo.path / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+
+
+# ------------------------------------------------------------------ status
+def test_status_lists_every_kind_of_change(work):
+    write(work, "a.txt", "one\ntwo\nthree\n")         # modified, unstaged
+    write(work, "src/app/main.c", "int main(void);\n")
+    work.git("add", "src/app/main.c")                 # modified, staged
+    os.remove(str(work.path / "docs" / "readme.md"))  # deleted
+    write(work, "new dir/ünï cödé.txt", "x\n")        # untracked, in a new folder
+    st = gitops.status(str(work.path))
+    f = files(st)
+    assert set(f) == {"a.txt", "src/app/main.c", "docs/readme.md", "new dir/ünï cödé.txt"}
+    assert f["a.txt"]["status"] == "M" and not f["a.txt"]["staged"] and f["a.txt"]["added"] == 1
+    assert f["src/app/main.c"]["staged"] is True
+    assert f["docs/readme.md"]["status"] == "D" and f["docs/readme.md"]["deleted"] == 1
+    assert f["new dir/ünï cödé.txt"]["untracked"] is True
+    assert st["branch"]["head"] == "main" and st["branch"]["upstream"] == "origin/main"
+    assert st["branch"]["ahead"] == 0 and st["remotes"] == ["origin"]
+    assert st["partialAllowed"] is True and st["inProgress"] is None
+
+
+def test_parse_status_v2_branch_and_entries():
+    data = (b"# branch.oid (initial)\0# branch.head (detached)\0"
+            b"1 .M N... 100644 100644 100644 aaa bbb x y.txt\0"
+            b"u UU N... 100644 100644 100644 100644 a b c conflict.txt\0? new/\0")
+    st = gitops.parse_status_v2(data)
+    assert st["branch"]["oid"] is None and st["branch"]["head"] is None
+    by = files(st)
+    assert by["x y.txt"]["status"] == "M"
+    assert by["conflict.txt"]["conflict"] is True
+    assert by["new/"]["dir"] is True and by["new/"]["untracked"] is True
+
+
+def test_status_of_an_unborn_branch(make_repo):
+    r = make_repo("fresh")
+    write(r, "first.txt", "hello\n")
+    st = gitops.status(str(r.path))
+    assert st["branch"]["oid"] is None and [f["path"] for f in st["files"]] == ["first.txt"]
+
+
+# ------------------------------------------------------------------ commit
+def test_commit_everything_with_title_and_body(work):
+    write(work, "a.txt", "changed\n")
+    write(work, "brand new.txt", "n\n")
+    seen = all_paths(work)
+    res = gitops.commit(str(work.path), seen, seen, "Title line\n\n- first point\n- second point\n")
+    assert res["ok"] and res["message"] == "Committed 2 files"
+    assert work.git("log", "-1", "--format=%s") == "Title line"
+    assert work.git("log", "-1", "--format=%b").strip() == "- first point\n- second point"
+    assert gitops.status(str(work.path))["files"] == []
+
+
+def test_commit_a_subset_keeps_the_rest(work):
+    write(work, "a.txt", "changed\n")
+    write(work, "src/app/main.c", "int x;\n")
+    work.git("add", "src/app/main.c")  # staged but not chosen: stays staged
+    write(work, "extra.txt", "e\n")
+    seen = all_paths(work)
+    gitops.commit(str(work.path), ["a.txt", "extra.txt"], seen, "Only two")
+    assert sorted(work.git("show", "--name-only", "--format=", "HEAD").split("\n")) == ["a.txt", "extra.txt"]
+    left = files(gitops.status(str(work.path)))
+    assert list(left) == ["src/app/main.c"] and left["src/app/main.c"]["staged"] is True
+
+
+def test_commit_a_deleted_file_only(work):
+    os.remove(str(work.path / "docs" / "readme.md"))
+    write(work, "a.txt", "keep me out\n")
+    seen = all_paths(work)
+    gitops.commit(str(work.path), ["docs/readme.md"], seen, "Remove the readme")
+    assert work.git("show", "--name-status", "--format=", "HEAD") == "D\tdocs/readme.md"
+
+
+def test_commit_refuses_unseen_or_stale_files(work):
+    write(work, "a.txt", "changed\n")
+    seen = all_paths(work)
+    write(work, "surprise.txt", "appeared after the list was shown\n")
+    with pytest.raises(gitops.OpError) as e:
+        gitops.commit(str(work.path), seen, seen, "msg")
+    assert e.value.status == 409 and "surprise.txt" in str(e.value)
+    with pytest.raises(gitops.OpError) as e:
+        gitops.commit(str(work.path), ["not-changed.txt"], all_paths(work), "msg")
+    assert e.value.status == 409
+    with pytest.raises(gitops.OpError):
+        gitops.commit(str(work.path), [], all_paths(work), "msg")
+    with pytest.raises(gitops.OpError):
+        gitops.commit(str(work.path), all_paths(work), all_paths(work), "   \n ")
+    with pytest.raises(gitops.OpError):
+        gitops.commit(str(work.path), "a.txt", all_paths(work), "msg")  # not a list
+
+
+def test_paths_are_literal_never_patterns_or_options(work):
+    write(work, "[ab].txt", "a glob pattern on its own\n")
+    write(work, "b.txt", "matched by the pattern\n")
+    write(work, "-n", "dash\n")
+    write(work, "a.txt", "changed\n")
+    seen = all_paths(work)
+    gitops.commit(str(work.path), ["[ab].txt", "-n"], seen, "odd names")
+    assert sorted(work.git("show", "--name-only", "--format=", "HEAD").split("\n")) == ["-n", "[ab].txt"]
+    assert sorted(files(gitops.status(str(work.path)))) == ["a.txt", "b.txt"]
+    seen = all_paths(work)
+    gitops.stash(str(work.path), ["b.txt"], seen)  # stash takes the same care
+    assert sorted(files(gitops.status(str(work.path)))) == ["a.txt"]
+    write(work, "[ab].txt", "changed again\n")
+    seen = all_paths(work)
+    gitops.discard(str(work.path), ["[ab].txt"], seen)
+    assert sorted(files(gitops.status(str(work.path)))) == ["a.txt"]
+
+
+def test_merge_in_progress_needs_all_files(work):
+    work.git("checkout", "-q", "-b", "other")
+    work.commit("other side", {"a.txt": "other\n"})
+    work.git("checkout", "-q", "main")
+    work.commit("main side", {"a.txt": "main\n"})
+    subprocess.run(["git", "-C", str(work.path), "merge", "-q", "other"], env=work.env,
+                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    st = gitops.status(str(work.path))
+    assert st["inProgress"] == "merge" and st["partialAllowed"] is False
+    assert files(st)["a.txt"]["conflict"] is True
+    write(work, "a.txt", "resolved\n")
+    write(work, "b.txt", "unrelated\n")
+    seen = all_paths(work)
+    with pytest.raises(gitops.OpError) as e:
+        gitops.commit(str(work.path), ["b.txt"], seen, "partial")
+    assert e.value.status == 409
+    gitops.commit(str(work.path), seen, seen, "Merge other")
+    assert len(work.git("log", "-1", "--format=%P").split()) == 2
+
+
+# ------------------------------------------------------------------ push / fetch
+def test_push_and_publish_a_new_branch(work):
+    write(work, "a.txt", "pushed\n")
+    seen = all_paths(work)
+    gitops.commit(str(work.path), seen, seen, "To push")
+    assert gitops.status(str(work.path))["branch"]["ahead"] == 1
+    res = gitops.push(str(work.path))
+    assert res["message"] == "Pushed main"
+    assert work.origin.git("rev-parse", "main") == work.git("rev-parse", "HEAD")
+
+    work.git("checkout", "-q", "-b", "feature/new")
+    assert gitops.status(str(work.path))["branch"]["upstream"] is None
+    res = gitops.push(str(work.path))
+    assert res["message"] == "Published feature/new"
+    assert gitops.status(str(work.path))["branch"]["upstream"] == "origin/feature/new"
+    assert work.origin.git("rev-parse", "feature/new") == work.git("rev-parse", "HEAD")
+
+
+def test_push_refusals(work, make_repo):
+    work.git("checkout", "-q", "--detach")
+    with pytest.raises(gitops.OpError, match="detached"):
+        gitops.push(str(work.path))
+    lonely = make_repo("lonely")
+    lonely.git("config", "user.name", "A")
+    lonely.git("config", "user.email", "a@example.com")
+    lonely.commit("only", {"x": "1"})
+    with pytest.raises(gitops.OpError, match="no remote"):
+        gitops.push(str(lonely.path))
+    with pytest.raises(gitops.OpError, match="no remote"):
+        gitops.fetch(str(lonely.path))
+
+
+def test_fetch_records_when(work, tmp_path):
+    other = _init(tmp_path, "other")
+    other.git("config", "user.name", "B")
+    other.git("config", "user.email", "b@example.com")
+    other.git("remote", "add", "origin", str(work.origin.path))
+    other.git("fetch", "-q", "origin")
+    other.git("checkout", "-q", "-b", "side", "origin/main")
+    other.commit("from elsewhere", {"z.txt": "z\n"})
+    other.git("push", "-q", "origin", "side")
+    res = gitops.fetch(str(work.path))
+    assert res["ok"] and res["fetchedAt"] > 0
+    assert work.git("rev-parse", "origin/side") == other.git("rev-parse", "HEAD")
+
+
+# ------------------------------------------------------------------ stash / discard
+def test_stash_selected_files(work):
+    write(work, "a.txt", "stash me\n")
+    write(work, "keep.txt", "stays\n")
+    seen = all_paths(work)
+    res = gitops.stash(str(work.path), ["a.txt"], seen, "Some work")
+    assert res["message"] == "Stashed 1 file"
+    assert list(files(gitops.status(str(work.path)))) == ["keep.txt"]
+    assert "Some work" in work.git("stash", "list")
+    seen = all_paths(work)
+    gitops.stash(str(work.path), seen, seen)
+    assert gitops.status(str(work.path))["files"] == []
+    assert not (work.path / "keep.txt").exists()  # untracked files are stashed too
+
+
+def test_discard_restores_and_deletes_new_files(work):
+    write(work, "a.txt", "oops\n")
+    write(work, "src/app/main.c", "staged oops\n")
+    work.git("add", "src/app/main.c")
+    write(work, "junk.txt", "junk\n")
+    write(work, "staged-new.txt", "new\n")
+    work.git("add", "staged-new.txt")
+    write(work, "keep.txt", "not selected\n")
+    seen = all_paths(work)
+    chosen = ["a.txt", "src/app/main.c", "junk.txt", "staged-new.txt"]
+    res = gitops.discard(str(work.path), chosen, seen)
+    assert res["message"] == "Discarded 4 files"
+    assert (work.path / "a.txt").read_text() == "one\ntwo\n"
+    assert (work.path / "src" / "app" / "main.c").read_text() == "int main;\n"
+    assert not (work.path / "junk.txt").exists() and not (work.path / "staged-new.txt").exists()
+    assert list(files(gitops.status(str(work.path)))) == ["keep.txt"]
+
+
+# ------------------------------------------------------------------ checkout
+def test_checkout_branch_remote_tag_and_commit(work):
+    work.git("branch", "dev")
+    work.git("tag", "v1")
+    first = work.git("rev-parse", "HEAD~1")
+    assert gitops.checkout(str(work.path), ref="refs/heads/dev")["message"] == "Switched to dev"
+    work.git("push", "-q", "origin", "dev:remote-only")
+    work.git("fetch", "-q", "origin")
+    res = gitops.checkout(str(work.path), ref="refs/remotes/origin/remote-only")
+    assert res["message"] == "Created remote-only tracking origin/remote-only"
+    assert work.git("rev-parse", "--abbrev-ref", "@{u}") == "origin/remote-only"
+    assert gitops.checkout(str(work.path), ref="refs/remotes/origin/main")["message"] == "Switched to main"
+    res = gitops.checkout(str(work.path), ref="refs/tags/v1")
+    assert "detached" in res["message"] and work.git("rev-parse", "HEAD") == work.git("rev-parse", "v1")
+    gitops.checkout(str(work.path), sha=first)
+    assert work.git("rev-parse", "HEAD") == first
+    with pytest.raises(gitops.OpError):
+        gitops.checkout(str(work.path), ref="refs/heads/nope")
+    with pytest.raises(gitops.OpError):
+        gitops.checkout(str(work.path), sha="--orphan")
+
+
+def test_checkout_refused_by_local_changes_changes_nothing(work):
+    work.git("checkout", "-q", "-b", "other")
+    work.commit("other a", {"a.txt": "other\n"})
+    work.git("checkout", "-q", "main")
+    write(work, "a.txt", "my unsaved work\n")
+    with pytest.raises(gitops.OpError) as e:
+        gitops.checkout(str(work.path), ref="refs/heads/other")
+    assert e.value.status == 409 and "a.txt" in str(e.value)
+    assert work.git("rev-parse", "--abbrev-ref", "HEAD") == "main"
+    assert (work.path / "a.txt").read_text() == "my unsaved work\n"
+
+
+# ------------------------------------------------------------------ diffs
+def test_commit_diff_and_worktree_diff(work):
+    sha = work.git("rev-parse", "HEAD")
+    d = gitops.commit_diff(str(work.path), sha, "a.txt")
+    assert "+two" in d["text"] and not d["binary"]
+    with pytest.raises(gitops.OpError):
+        gitops.commit_diff(str(work.path), sha, "src/app/main.c")  # not in that commit
+    with pytest.raises(gitops.OpError):
+        gitops.commit_diff(str(work.path), "HEAD", "a.txt")  # not a commit id
+    write(work, "a.txt", "one\nTWO\n")
+    assert "+TWO" in gitops.worktree_diff(str(work.path), "a.txt")["text"]
+    write(work, "fresh.txt", "l1\nl2\n")
+    assert gitops.worktree_diff(str(work.path), "fresh.txt")["text"].endswith("+l1\n+l2\n")
+    (work.path / "blob.bin").write_bytes(b"\x00\x01" * 100)
+    assert gitops.worktree_diff(str(work.path), "blob.bin")["binary"] is True
+    with pytest.raises(gitops.OpError) as e:
+        gitops.worktree_diff(str(work.path), "docs/readme.md")  # unchanged
+    assert e.value.status == 404
+
+
+# ------------------------------------------------------------------ open
+def test_open_file_rules(work, monkeypatch):
+    calls = []
+    monkeypatch.setenv("GITGRAPH_EDITOR", "myeditor --wait")
+    res = gitops.open_file(str(work.path), "a.txt", launcher=calls.append)
+    assert res["ok"] and calls[-1][:2] == ["myeditor", "--wait"] and calls[-1][-1].endswith("a.txt")
+    with pytest.raises(gitops.OpError, match="outside"):
+        gitops.open_file(str(work.path), "../outside.txt", launcher=calls.append)
+    with pytest.raises(gitops.OpError, match="folder"):
+        gitops.open_file(str(work.path), "src", launcher=calls.append)
+    with pytest.raises(gitops.OpError) as e:
+        gitops.open_file(str(work.path), "missing.txt", launcher=calls.append)
+    assert e.value.status == 404
+    script = "run.bat" if os.name == "nt" else "run.sh"
+    (work.path / script).write_bytes(b"\x00not text\x00" * 10)
+    if os.name != "nt":
+        os.chmod(str(work.path / script), 0o755)
+    n = len(calls)
+    with pytest.raises(gitops.OpError) as e:
+        gitops.open_file(str(work.path), script, launcher=calls.append)
+    assert e.value.status == 403 and len(calls) == n  # never started
+    (work.path / "pic.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00" * 10)
+    gitops.open_file(str(work.path), "pic.png", launcher=calls.append)
+    assert calls[-1] == (("startfile", os.path.realpath(str(work.path / "pic.png"))) if os.name == "nt" else
+                         (["open", os.path.realpath(str(work.path / "pic.png"))] if sys.platform == "darwin"
+                          else ["xdg-open", os.path.realpath(str(work.path / "pic.png"))]))

@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Dict, List, Optional, Set, Tuple
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, gitdata
+from . import __version__, gitdata, gitops
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 STATIC = {
@@ -32,11 +32,21 @@ STATIC = {
     "layout.js": ("layout.js", "text/javascript; charset=utf-8"),
     "style.css": ("style.css", "text/css; charset=utf-8"),
     "favicon.svg": ("favicon.svg", "image/svg+xml"),
+    "shell.html": ("shell.html", "text/html; charset=utf-8"),
+    "shell.js": ("shell.js", "text/javascript; charset=utf-8"),
+    "tree.js": ("tree.js", "text/javascript; charset=utf-8"),
+    "diff.js": ("diff.js", "text/javascript; charset=utf-8"),
+    "ui.js": ("ui.js", "text/javascript; charset=utf-8"),
 }
+# Pages may be shown inside the window shell of another gitgraph (another port),
+# and the shell embeds them: frames are allowed between loopback origins only.
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'"
+    "img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; "
+    "frame-src http://127.0.0.1:*; frame-ancestors http://127.0.0.1:*"
 )
+JOIN_URL_RE = re.compile(r"^http://127\.0\.0\.1:\d{1,5}/open/[A-Za-z0-9_-]{8,64}\?tab=1$")
+MAX_BODY = 1 << 20
 
 
 class Lifetime:
@@ -115,17 +125,35 @@ class Broadcaster:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._subs: List["queue.Queue[str]"] = []
+        self._framed: List["queue.Queue[str]"] = []
+        self._pending: List[str] = []  # for pages inside the window shell, until one connects
 
-    def subscribe(self) -> "queue.Queue[str]":
+    def subscribe(self, framed: bool = False) -> "queue.Queue[str]":
         q: "queue.Queue[str]" = queue.Queue()
         with self._lock:
             self._subs.append(q)
+            if framed:
+                self._framed.append(q)
+                for msg in self._pending:
+                    q.put(msg)
+                self._pending = []
         return q
 
     def unsubscribe(self, q: "queue.Queue[str]") -> None:
         with self._lock:
             if q in self._subs:
                 self._subs.remove(q)
+            if q in self._framed:
+                self._framed.remove(q)
+
+    def publish_to_shell(self, event: str, data: str) -> None:
+        """Send to one page inside the window shell, or keep it until such a page connects."""
+        msg = "event: %s\ndata: %s\n\n" % (event, data)
+        with self._lock:
+            if self._framed:
+                self._framed[-1].put(msg)
+            elif len(self._pending) < 20:
+                self._pending.append(msg)
 
     def publish(self, event: str, data: str) -> None:
         msg = "event: %s\ndata: %s\n\n" % (event, data)
@@ -213,6 +241,13 @@ class GitGraphServer(ThreadingHTTPServer):
         self._first_meta: Optional[Tuple[float, Dict[str, object]]] = None
         self._first_meta_done = threading.Event()
         self._warming = False
+        # Window sharing: a later gitgraph adds its page as a tab to this server's
+        # window after proving it read our window file (see cli.try_join).
+        self.app_mode = False
+        self.window_file: Optional[str] = None
+        self.join_secret = secrets.token_urlsafe(24)
+        self._challenges: Dict[str, float] = {}
+        self._join_lock = threading.Lock()
 
     def server_bind(self) -> None:
         # HTTPServer.server_bind calls socket.getfqdn(), a reverse DNS lookup
@@ -333,7 +368,41 @@ class GitGraphServer(ThreadingHTTPServer):
         finally:
             self.watcher.stop()
             self.forget_launch_file()
+            self.forget_window_file()
             self.server_close()
+
+    def forget_window_file(self) -> None:
+        path, self.window_file = self.window_file, None
+        if path:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    def join_hello(self, nonce: str) -> Dict[str, str]:
+        """First join step: prove we know the secret, hand out a one-time challenge."""
+        proof = hmac.new(self.join_secret.encode(), nonce.encode("utf-8", "replace"), "sha256").hexdigest()
+        challenge = secrets.token_urlsafe(18)
+        now = time.monotonic()
+        with self._join_lock:
+            self._challenges = {c: t for c, t in self._challenges.items() if now - t < 30}
+            if len(self._challenges) < 50:
+                self._challenges[challenge] = now
+        return {"proof": proof, "challenge": challenge, "version": __version__}
+
+    def join_tab(self, challenge: str, auth: str, url: str) -> bool:
+        """Second join step: the caller answers the challenge; its page is added as a tab."""
+        with self._join_lock:
+            issued = self._challenges.pop(challenge, None)
+        if issued is None or time.monotonic() - issued > 30:
+            return False
+        want = hmac.new(self.join_secret.encode(), challenge.encode(), "sha256").hexdigest()
+        if not hmac.compare_digest(want.encode(), auth.encode("utf-8", "replace")):
+            return False
+        if not JOIN_URL_RE.match(url):
+            return False
+        self.events.publish_to_shell("addtab", json.dumps({"url": url}))
+        return True
 
 
 _PAGE_RE = re.compile(r"^[A-Za-z0-9]{1,32}$")
@@ -406,6 +475,10 @@ def _repo_name(path: str) -> str:
     return name or path
 
 
+def _arg(q: Dict[str, List[str]], key: str) -> str:
+    return (q.get(key) or [""])[-1]
+
+
 def _flag(q: Dict[str, List[str]], key: str, default: bool) -> bool:
     vals = q.get(key)
     if not vals:
@@ -468,7 +541,15 @@ class Handler(BaseHTTPRequestHandler):
         if parts.path.startswith("/open/"):
             if srv.redeem_launch_code(parts.path[len("/open/"):]):
                 self.send_response(302)
-                self.send_header("Location", "/%s/" % srv.token)
+                tab = "tab=1" in parts.query.split("&")
+                # an app window shows the tab shell; a tab of the shell shows the graph
+                if tab:
+                    target = "?framed=1"
+                elif srv.app_mode:
+                    target = "shell.html"
+                else:  # e.g. --screenshot passes its page options along
+                    target = ("?" + parts.query) if parts.query else ""
+                self.send_header("Location", "/%s/%s" % (srv.token, target))
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Referrer-Policy", "no-referrer")
                 self.end_headers()
@@ -498,10 +579,21 @@ class Handler(BaseHTTPRequestHandler):
                 self._avatar(q)
             elif route == "api/events":
                 self._events()
+            elif route == "api/status":
+                self._json(gitops.status(srv.repo))
+            elif route == "api/diff":
+                self._json(gitops.commit_diff(srv.repo, _arg(q, "sha"), _arg(q, "path"), _arg(q, "from") or None))
+            elif route == "api/wdiff":
+                self._json(gitops.worktree_diff(srv.repo, _arg(q, "path")))
+            elif route == "api/prefs":
+                from .browser import load_prefs
+                self._json(load_prefs())
             else:
                 self._error(404, "not found")
         except ValueError as exc:
             self._error(400, str(exc))
+        except gitops.OpError as exc:
+            self._error(exc.status, str(exc))
         except gitdata.GitError as exc:
             self._error(500, str(exc))
         except ConnectionError:  # broken pipe / reset / aborted (Windows)
@@ -513,11 +605,112 @@ class Handler(BaseHTTPRequestHandler):
             self._error(403, "forbidden host")
             return
         parts = urlsplit(self.path)
-        if parts.path != "/%s/api/bye" % srv.token:
+        if parts.path in ("/join/hello", "/join/tab"):
+            self._join(parts.path)
+            return
+        prefix = "/%s/" % srv.token
+        if not parts.path.startswith(prefix):
             self._error(404, "not found")
             return
-        srv.lifetime.bye(_page_id(parse_qs(parts.query)))
-        self._send(204, b"", "text/plain")
+        route = parts.path[len(prefix):]
+        if route == "api/bye":  # a beacon: plain text, no body
+            srv.lifetime.bye(_page_id(parse_qs(parts.query)))
+            self._send(204, b"", "text/plain")
+            return
+        if route not in ("api/git", "api/prefs"):
+            self._error(404, "not found")
+            return
+        # Writes: only from our own page (exact Origin) and only as JSON, which
+        # a cross-site form or a no-cors fetch cannot send.
+        origin = self.headers.get("Origin", "")
+        if origin not in ("http://%s" % h for h in srv.allowed_hosts):
+            self._error(403, "forbidden origin")
+            return
+        if not self.headers.get("Content-Type", "").startswith("application/json"):
+            self._error(415, "expected JSON")
+            return
+        srv.lifetime.touch()
+        try:
+            body = self._read_json()
+            if route == "api/prefs":
+                from .browser import save_prefs
+                self._json(save_prefs(body))
+            else:
+                self._git(body)
+        except ValueError as exc:
+            self._error(400, str(exc))
+        except gitops.OpError as exc:
+            self._error(exc.status, str(exc))
+        except gitdata.GitError as exc:
+            self._error(500, str(exc))
+        except ConnectionError:
+            pass
+
+    def _read_json(self) -> Dict[str, object]:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            raise ValueError("bad length") from None
+        if length <= 0 or length > MAX_BODY:
+            raise ValueError("bad length")
+        try:
+            body = json.loads(self.rfile.read(length).decode("utf-8", "surrogatepass"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise ValueError("bad JSON") from None
+        if not isinstance(body, dict):
+            raise ValueError("bad JSON")
+        return body
+
+    def _git(self, body: Dict[str, object]) -> None:
+        srv = self.server
+        op = body.get("op")
+        sel = body.get("selected") or []
+        seen = body.get("seen") or []
+        if op == "open":
+            self._json(gitops.open_file(srv.repo, str(body.get("path") or "")))
+            return
+        lock = gitops.repo_lock(srv.repo)
+        if not lock.acquire(blocking=False):
+            raise gitops.OpError("another git operation is still running", 409)
+        try:
+            if op == "commit":
+                result = gitops.commit(srv.repo, sel, seen, str(body.get("message") or ""))  # type: ignore[arg-type]
+            elif op == "push":
+                result = gitops.push(srv.repo)
+            elif op == "fetch":
+                result = gitops.fetch(srv.repo)
+            elif op == "stash":
+                result = gitops.stash(srv.repo, sel, seen, str(body.get("message") or ""))  # type: ignore[arg-type]
+            elif op == "discard":
+                result = gitops.discard(srv.repo, sel, seen)  # type: ignore[arg-type]
+            elif op == "checkout":
+                ref = body.get("ref")
+                sha = body.get("sha")
+                result = gitops.checkout(srv.repo, ref if isinstance(ref, str) else None,
+                                         sha if isinstance(sha, str) else None)
+            else:
+                raise ValueError("unknown operation")
+        finally:
+            lock.release()
+        self._json(result)
+
+    def _join(self, path: str) -> None:
+        srv = self.server
+        # only another gitgraph process calls this, never a page
+        if self.headers.get("Origin") or not srv.app_mode:
+            self._error(403, "forbidden")
+            return
+        try:
+            body = self._read_json()
+        except ValueError as exc:
+            self._error(400, str(exc))
+            return
+        if path == "/join/hello":
+            self._json(srv.join_hello(str(body.get("nonce") or "")[:200]))
+        elif srv.join_tab(str(body.get("challenge") or ""), str(body.get("auth") or ""), str(body.get("url") or "")):
+            self._send(204, b"", "text/plain")
+        else:
+            self._error(403, "join refused")
 
     def _meta(self) -> None:
         srv = self.server
@@ -611,8 +804,9 @@ class Handler(BaseHTTPRequestHandler):
     def _events(self) -> None:
         srv = self.server
         self._headers(200, "text/event-stream")
-        sub = srv.events.subscribe()
-        page = _page_id(parse_qs(urlsplit(self.path).query))
+        qs = parse_qs(urlsplit(self.path).query)
+        sub = srv.events.subscribe(framed=_flag(qs, "framed", False))
+        page = _page_id(qs)
         srv.lifetime.connect(page)
         sock: socket.socket = self.connection
         last_ping = time.monotonic()

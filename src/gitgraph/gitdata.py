@@ -321,6 +321,26 @@ def _parse_numstat_z(data: bytes) -> List[Dict[str, object]]:
     return files
 
 
+def _parse_raw_numstat_z(data: bytes) -> List[Dict[str, object]]:
+    """Parse ``diff-tree -z --raw --numstat``: every raw record first, then every numstat record.
+
+    Each file gets its status letter (A, M, D, R, C, T) from the raw part and its
+    line counts from the numstat part (same order).
+    """
+    toks = data.split(b"\0")
+    statuses: List[str] = []
+    i = 0
+    while i < len(toks) and toks[i].startswith(b":"):
+        cols = toks[i].split(b" ")
+        letter = cols[4][:1].decode("ascii", "replace") if len(cols) >= 5 else "M"
+        statuses.append(letter)
+        i += 3 if letter in ("R", "C") else 2
+    files = _parse_numstat_z(b"\0".join(toks[i:]))
+    for f, letter in zip(files, statuses):
+        f["status"] = letter
+    return files
+
+
 def commit_files(repo: str, sha: str) -> Dict[str, object]:
     """Files changed by ``sha`` compared to its first parent (or the empty tree)."""
     if not is_sha(sha):
@@ -333,8 +353,8 @@ def commit_files(repo: str, sha: str) -> Dict[str, object]:
     files = None
     if not is_partial_clone(repo) or _blobs_present(repo, pair):
         try:
-            files = _parse_numstat_z(run_git(repo, ["diff-tree", "-r", "-z", "--numstat", "-M",
-                                                    "--no-commit-id"] + pair, timeout_s=60))
+            files = _parse_raw_numstat_z(run_git(repo, ["diff-tree", "-r", "-z", "--raw", "--numstat", "-M",
+                                                        "--no-commit-id"] + pair, timeout_s=60))
         except GitError:
             pass  # a blob missing outside a partial clone: list the names instead
     limited = files is None

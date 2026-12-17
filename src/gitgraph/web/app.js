@@ -14,7 +14,11 @@
   var MAX_SCROLL_PX = numParam('maxscroll', 15000000); // browsers cap element heights; beyond this we scale
   var EAGER_ROWS = numParam('eager', 200000); // stream eagerly up to here, then only when scrolled near the end
   var PREFETCH_ROWS = numParam('prefetch', 20000);
-  // how many ref pills fit next to a subject, by width of the rows column
+  // framed: a tab of the window shell (shell.js); shot: a headless screenshot
+  var FRAMED = params.get('framed') === '1' && window.parent !== window;
+  var SHOT = params.get('shot') === '1';
+  var UI = window.GitGraphUI;
+  var ICON_UI = UI.ICON;
 
   var PALETTE = {
     light: ['#e5484d', '#12a594', '#d6409f', '#3e63dd', '#f76b15', '#8e4ec6', '#30a46c', '#0090ff', '#c2881b', '#ab4aba'],
@@ -35,6 +39,7 @@
   var splitter = $('splitter');
   var tooltip = $('tooltip');
   var details = $('details');
+  var mainEl = $('main');
   var detailsBody = $('details-body');
   var searchInput = $('search');
   var searchCount = $('search-count');
@@ -121,7 +126,7 @@
   var avatarActive = 0;
   var avatarTries = new Map(); // lower-case email -> lookups that the host could not answer
   function avatarFor(email, sha) {
-    if (!S.meta || !S.meta.avatars || !email) return null;
+    if (!S.meta || !S.meta.avatars || !email || SHOT) return null;
     var key = email.toLowerCase();
     var v = avatarCache.get(key);
     if (v === undefined) {
@@ -201,13 +206,29 @@
     toast.t = setTimeout(function () { toastEl.hidden = true; }, ms || 1800);
   }
 
-  function fetchJSON(url) {
-    return fetch(url).then(function (r) {
+  function fetchJSON(url, init) {
+    return fetch(url, init).then(function (r) {
       return r.json().then(function (body) {
-        if (!r.ok) throw new Error(body && body.error || ('HTTP ' + r.status));
+        if (!r.ok) {
+          var err = new Error(body && body.error || ('HTTP ' + r.status));
+          err.status = r.status;
+          throw err;
+        }
         return body;
+      }, function () {
+        var err = new Error('HTTP ' + r.status);
+        err.status = r.status;
+        throw err;
       });
     });
+  }
+  function postJSON(url, body) {
+    return fetchJSON(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  }
+  function gitOp(op, body) {
+    var b = { op: op };
+    Object.keys(body || {}).forEach(function (k) { b[k] = body[k]; });
+    return postJSON('api/git', b);
   }
 
   function copyText(text) {
@@ -225,25 +246,44 @@
 
   // ---------------------------------------------------------------- theme
   function applyTheme(theme) {
+    if (theme === S.theme && document.documentElement.getAttribute('data-theme') === theme) return;
     S.theme = theme;
     document.documentElement.setAttribute('data-theme', theme);
     S.palette = PALETTE[theme];
     invalidateRows();
     schedule();
   }
-  var savedTheme = storageGet('gitgraph.theme');
+  // Settings live on the server (one file for every gitgraph window and tab:
+  // each tab is its own origin, so localStorage is not shared and not kept).
+  var prefs = { theme: null, diffMode: 'inline', graphW: null };
   var mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
-  applyTheme(savedTheme || (mq && mq.matches ? 'dark' : 'light'));
+  function systemTheme() { return mq && mq.matches ? 'dark' : 'light'; }
+  var forcedTheme = params.get('theme'); // --screenshot --theme
+  if (forcedTheme !== 'light' && forcedTheme !== 'dark') forcedTheme = null;
+  applyTheme(forcedTheme || storageGet('gitgraph.theme') || systemTheme());
+  function applyPrefs(p) {
+    prefs.theme = p.theme === 'light' || p.theme === 'dark' ? p.theme : null;
+    if (p.diffMode === 'inline' || p.diffMode === 'split') prefs.diffMode = p.diffMode;
+    prefs.graphW = p.graphW > 0 ? p.graphW : null;
+    applyTheme(forcedTheme || prefs.theme || systemTheme());
+    storageSet('gitgraph.theme', S.theme); // avoids a flash of the wrong theme on reload
+    if (!dragging) S.userGraphW = prefs.graphW;
+    schedule();
+  }
+  function savePrefs(update) {
+    Object.keys(update).forEach(function (k) { prefs[k] = update[k]; });
+    if (SHOT) return;
+    postJSON('api/prefs', update).catch(function () { /* kept for this page only */ });
+    if (FRAMED) window.parent.postMessage({ gitgraph: 'prefs', prefs: prefs }, '*');
+  }
   if (mq && mq.addEventListener) {
-    mq.addEventListener('change', function (e) { if (!storageGet('gitgraph.theme')) applyTheme(e.matches ? 'dark' : 'light'); });
+    mq.addEventListener('change', function () { if (!prefs.theme && !forcedTheme) applyTheme(systemTheme()); });
   }
   $('theme').addEventListener('click', function () {
     var next = S.theme === 'dark' ? 'light' : 'dark';
-    storageSet('gitgraph.theme', next);
     applyTheme(next);
+    savePrefs({ theme: next });
   });
-  var savedW = parseInt(storageGet('gitgraph.graphW') || '', 10);
-  if (savedW > 0) S.userGraphW = savedW;
 
   // ------------------------------------------------------------- loading
   // D is the dataset on screen. A reload builds a new one in the background
@@ -540,7 +580,7 @@
   function graphLeft() { return GUTTER_W + S.refsW; }
   function computeRefsW() {
     if (!S.labelNatural) { S.refsW = 0; return; }
-    var cap = Math.max(110, Math.min(300, Math.round(S.vw * 0.26)));
+    var cap = Math.max(110, Math.min(300, Math.round(mainEl.clientWidth * 0.26)));
     S.refsW = Math.max(90, Math.min(cap, S.labelNatural));
   }
   function computePane() {
@@ -819,7 +859,7 @@
     var refs = labelRefs(sha);
     var head = S.meta && S.meta.head;
     var items = [];
-    if (head && head.sha === sha && !head.ref) items.push({ type: 'detached', name: 'HEAD', title: 'Detached HEAD' });
+    if (head && head.sha === sha && !head.ref) items.push({ type: 'detached', name: 'HEAD', title: 'Detached HEAD', sha: sha });
     if (!refs || !refs.length) return items;
     var used = {};
     refs.forEach(function (ref) {
@@ -830,78 +870,227 @@
       synced.forEach(function (r) { used[r.full] = true; });
       var current = head && head.ref === ref.full;
       items.push({
-        type: 'head', name: ref.name, current: current, synced: synced.length > 0,
+        type: 'head', name: ref.name, full: ref.full, current: current, synced: synced.length > 0,
         title: 'Branch ' + ref.name + (current ? ' (checked out)' : '') +
           (synced.length ? '\nSame commit on ' + synced.map(function (r) { return r.name; }).join(', ') : '\nNot on any remote at this commit'),
       });
     });
     refs.forEach(function (ref) {
-      if (ref.kind === 'remote' && !used[ref.full]) items.push({ type: 'remote', name: ref.name, title: 'Remote branch ' + ref.name });
+      if (ref.kind === 'remote' && !used[ref.full]) items.push({ type: 'remote', name: ref.name, full: ref.full, title: 'Remote branch ' + ref.name });
     });
     refs.forEach(function (ref) {
-      if (ref.kind === 'tag') items.push({ type: 'tag', name: ref.name, title: 'Tag ' + ref.name });
+      if (ref.kind === 'tag') items.push({ type: 'tag', name: ref.name, full: ref.full, title: 'Tag ' + ref.name });
     });
     return items;
   }
 
-  function pillHtml(item, color) {
-    var cls = 'pill ' + item.type + (item.current ? ' current' : '');
+  // branches (and a detached HEAD) form one group, tags the other
+  function labelGroups(items) {
+    return {
+      branches: items.filter(function (i) { return i.type !== 'tag'; }),
+      tags: items.filter(function (i) { return i.type === 'tag'; }),
+    };
+  }
+
+  function iconFor(type) {
+    return type === 'head' ? ICON.branch : type === 'remote' ? ICON.cloud : type === 'tag' ? ICON.tag : '';
+  }
+
+  // stack: the number of refs folded into this pill (it shows the first one)
+  function pillHtml(item, color, stack, kind) {
+    var cls = 'pill ' + item.type + (item.current ? ' current' : '') + (stack ? ' stack' : '');
     var style = item.type === 'head' || item.type === 'remote' ? ' style="--c:' + color + '"' : '';
-    var icon = item.type === 'head' ? ICON.branch : item.type === 'remote' ? ICON.cloud : item.type === 'tag' ? ICON.tag : '';
     var sync = item.synced ? '<svg class="sync" viewBox="0 0 24 24" aria-label="in sync with the remote">' +
       '<path d="M7 18a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 18 9.5a4 4 0 0 1-.5 8.5z"/></svg>' : '';
-    return '<span class="' + cls + '"' + style + ' title="' + esc(item.title) + '">' + icon +
-      '<span>' + esc(item.name) + '</span>' + sync + '</span>';
+    var data = stack ? ' data-stack="' + kind + '"' : item.full ? ' data-ref="' + esc(item.full) + '"' : '';
+    var title = stack ? stack + (kind === 't' ? ' tags' : ' branches') + ' on this commit — hover to see them all' : item.title;
+    return '<span class="' + cls + '"' + style + data + ' title="' + esc(title) + '">' + iconFor(item.type) +
+      '<span>' + esc(item.name) + '</span>' + sync + (stack ? '<b class="cnt">' + (kind === 't' ? '+' + (stack - 1) : stack) + '</b>' : '') + '</span>';
   }
 
-  function morePill(rest) {
-    return '<span class="pill more" title="' + esc(rest.map(function (i) { return i.name; }).join('\n')) + '">+' + rest.length + '</span>';
-  }
-
-  // all labels of a commit (tooltip, details panel)
+  // all labels of a commit (tooltip, details panel): every one, clickable
   function refPills(sha, color) {
     return labelItems(sha).map(function (i) { return pillHtml(i, color); }).join('');
   }
 
   // width estimates for the label column (same font as .pill)
   var measureCtx = document.createElement('canvas').getContext('2d');
-  var PILL_MAX = 150, PILL_GAP = 4, MORE_W = 30, LABEL_PAD = 10;
+  var PILL_MAX = 150, PILL_GAP = 4, STACK_W = 26, LABEL_PAD = 10, BRANCH_MIN = 72;
   function itemWidth(item) {
     measureCtx.font = '600 11px ' + getComputedStyle(document.body).fontFamily;
     var text = Math.ceil(measureCtx.measureText(item.name).width);
     var w = 14 + 2 + (item.type === 'detached' ? 0 : 15) + (item.synced ? 15 : 0) + (item.current ? 7 : 0);
     return Math.min(PILL_MAX, w + text);
   }
+  // {branchW, tagWs}: what one commit's labels need
+  function labelSizes(items) {
+    var g = labelGroups(items);
+    var branchW = g.branches.length ? itemWidth(g.branches[0]) + (g.branches.length > 1 ? STACK_W : 0) : 0;
+    return { branchW: branchW, tagWs: g.tags.map(itemWidth) };
+  }
   function measureLabels() {
-    var widths = new Map(), widest = 0;
+    var sizes = new Map(), widest = 0;
     S.refsBySha.forEach(function (_, sha) {
       var items = labelItems(sha);
       if (!items.length) return;
-      var ws = items.map(itemWidth);
-      widths.set(sha, ws);
-      var total = ws.reduce(function (a, b) { return a + b; }, 0) + PILL_GAP * (ws.length - 1) + LABEL_PAD + 6;
+      var sz = labelSizes(items);
+      sizes.set(sha, sz);
+      var parts = sz.tagWs.slice();
+      if (sz.branchW) parts.push(sz.branchW);
+      var total = parts.reduce(function (a, b) { return a + b; }, 0) + PILL_GAP * (parts.length - 1) + LABEL_PAD + 6;
       if (total > widest) widest = total;
     });
     var head = S.meta && S.meta.head;
-    if (head && head.sha && !head.ref && !widths.has(head.sha)) { widths.set(head.sha, [50]); widest = Math.max(widest, 66); }
-    S.labelWidths = widths;
+    if (head && head.sha && !head.ref && !sizes.has(head.sha)) { sizes.set(head.sha, { branchW: 50, tagWs: [] }); widest = Math.max(widest, 66); }
+    S.labelWidths = sizes;
     S.labelNatural = widest;
   }
-  // as many labels as fit in the column, the rest behind "+N"
+  // Tags first, then the branches (next to the dot). Several branches are one
+  // stacked pill; tags show one by one while they fit, and the last one that
+  // fits folds the rest ("+N"), so a tag name is always visible.
   function fittedLabels(sha, color) {
-    var items = labelItems(sha);
-    var ws = S.labelWidths.get(sha) || items.map(itemWidth);
+    var g = labelGroups(labelItems(sha));
+    var sz = S.labelWidths.get(sha) || labelSizes(g.branches.concat(g.tags));
     var avail = S.refsW - LABEL_PAD - 6;
-    var used = 0, n = 0;
-    for (; n < items.length; n++) {
-      var need = ws[n] + (n ? PILL_GAP : 0);
-      var reserve = n < items.length - 1 ? MORE_W + PILL_GAP : 0;
-      if (n > 0 && used + need + reserve > avail) break;
-      used += need;
+    var html = '';
+    if (g.tags.length) {
+      // the branch pill can shrink (ellipsis) to make room; tag names cannot
+      var branchMin = sz.branchW ? Math.min(sz.branchW, BRANCH_MIN + (g.branches.length > 1 ? STACK_W : 0)) : 0;
+      var room = avail - (branchMin ? branchMin + PILL_GAP : 0);
+      var used = 0, n = 0;
+      for (; n < g.tags.length; n++) {
+        var need = sz.tagWs[n] + (n ? PILL_GAP : 0);
+        var reserve = n < g.tags.length - 1 ? STACK_W : 0;
+        if (n > 0 && used + need + reserve > room) break;
+        used += need;
+      }
+      if (n >= g.tags.length) html += g.tags.map(function (t) { return pillHtml(t, color); }).join('');
+      else {
+        html += g.tags.slice(0, n - 1).map(function (t) { return pillHtml(t, color); }).join('');
+        html += pillHtml(g.tags[n - 1], color, g.tags.length - n + 1, 't');
+      }
     }
-    var html = items.slice(0, n).map(function (i) { return pillHtml(i, color); }).join('');
-    return n < items.length ? html + morePill(items.slice(n)) : html;
+    if (g.branches.length > 1) html += pillHtml(g.branches[0], color, g.branches.length, 'b');
+    else if (g.branches.length) html += pillHtml(g.branches[0], color);
+    return html;
   }
+
+  // ------------------------------------------------------ ref menus, checkout
+  function refByFull(full) {
+    var list = S.meta ? S.meta.refs : [];
+    for (var i = 0; i < list.length; i++) if (list[i].full === full) return list[i];
+    return null;
+  }
+  function isCurrent(ref) { return !!(S.meta && S.meta.head.ref && S.meta.head.ref === ref.full); }
+  function kindWord(ref) { return ref.kind === 'tag' ? 'tag' : 'branch'; }
+
+  // one row per ref: name (click: show only it), then Checkout / Copy icons
+  function refRowHtml(ref, opts) {
+    opts = opts || {};
+    var cur = isCurrent(ref);
+    var color = opts.color ? ' style="color:' + opts.color + '"' : '';
+    return '<div class="it ref-row' + (opts.active ? ' active' : '') + (opts.selected ? ' selected' : '') +
+      '" role="option" data-ref="' + esc(ref.full) + '" aria-selected="' + !!opts.selected + '">' +
+      '<span class="ref-ico"' + color + '>' + iconFor(ref.kind) + '</span>' +
+      '<span class="ref-name" title="' + esc(ref.full) + '">' + (opts.q ? highlight(ref.name, opts.q) : esc(ref.name)) + '</span>' +
+      (cur ? '<span class="ref-cur">current</span>' : '') +
+      '<span class="ref-acts">' +
+      (cur ? '' : '<button type="button" class="icon-btn tiny" data-checkout="' + esc(ref.full) + '" title="Checkout" aria-label="Checkout ' + esc(ref.name) + '">' + ICON_UI.checkout + '</button>') +
+      '<button type="button" class="icon-btn tiny" data-copyname="' + esc(ref.name) + '" title="Copy name" aria-label="Copy ' + esc(ref.name) + '">' + ICON_UI.copy + '</button>' +
+      '</span></div>';
+  }
+
+  // a click on a label: a small menu (Checkout first)
+  function openRefMenu(anchor, full) {
+    var ref = refByFull(full);
+    if (!ref) return;
+    var cur = isCurrent(ref);
+    var pop = UI.popover(anchor,
+      '<div class="it" data-act="checkout"' + (cur ? ' aria-disabled="true"' : '') + '>' + ICON_UI.checkout +
+      '<span>' + (cur ? 'Checked out: ' : 'Checkout ') + '<b>' + esc(ref.name) + '</b></span></div>' +
+      '<div class="it" data-act="copy">' + ICON_UI.copy + '<span>Copy name</span></div>' +
+      '<div class="it" data-act="only">' + ICON_UI.filter + '<span>Show only this ' + kindWord(ref) + '</span></div>',
+      { cls: 'menu' });
+    pop.el.addEventListener('click', function (e) {
+      var it = e.target.closest('[data-act]');
+      if (!it || it.getAttribute('aria-disabled')) return;
+      UI.closePopover();
+      if (it.dataset.act === 'checkout') checkout({ ref: ref.full }, ref.name);
+      else if (it.dataset.act === 'copy') copyText(ref.name);
+      else showOnly(ref.full);
+    });
+  }
+
+  // the refs folded into a stacked pill, as a list (hover: until the pointer leaves)
+  function openStackList(anchor, sha, kind, pinned) {
+    var g = labelGroups(labelItems(sha));
+    var items = kind === 't' ? g.tags : g.branches;
+    var r = D.layout.index.get(sha);
+    var color = r !== undefined ? S.palette[D.layout.color[r] % S.palette.length] : null;
+    var rows = items.map(function (it) {
+      if (!it.full) return '<div class="it ref-row"><span class="ref-name">Detached HEAD</span></div>';
+      return refRowHtml(refByFull(it.full) || { full: it.full, name: it.name, kind: it.type }, { color: it.type === 'tag' ? null : color });
+    }).join('');
+    var pop = UI.popover(anchor, '<div class="pop-cap">' + items.length + (kind === 't' ? ' tags' : ' branches') + ' on this commit</div>' + rows,
+      { cls: 'menu reflist', hover: !pinned, role: 'listbox' });
+    pop.el.addEventListener('click', function (e) { refListClick(e); });
+    return pop;
+  }
+
+  function refListClick(e) {
+    var b = e.target.closest('[data-checkout],[data-copyname]');
+    if (b && b.dataset.checkout) { UI.closePopover(); checkout({ ref: b.dataset.checkout }, refName(b.dataset.checkout)); return true; }
+    if (b) { copyText(b.dataset.copyname); return true; }
+    var row = e.target.closest('.ref-row[data-ref]');
+    if (row) { UI.closePopover(); showOnly(row.dataset.ref); return true; }
+    return false;
+  }
+  function refName(full) { var r = refByFull(full); return r ? r.name : full.replace(/^refs\/(heads|tags|remotes)\//, ''); }
+
+  function showOnly(full) {
+    S.opts.scope = 'ref:' + full;
+    syncControls();
+    load(false);
+    viewport.focus({ preventScroll: true });
+  }
+
+  // target: {ref: full name} or {sha}; git refuses rather than overwrite changes
+  var checkingOut = false;
+  function checkout(target, label) {
+    if (checkingOut) return;
+    checkingOut = true;
+    toast('Checking out ' + label + '…', 20000);
+    gitOp('checkout', target).then(function (res) {
+      toast(res.message, 2500);
+      reloadAll(true);
+      refreshStatus();
+    }, function (err) {
+      toastEl.hidden = true;
+      UI.alert('Could not check out ' + label, err.message);
+    }).then(function () { checkingOut = false; });
+  }
+
+  // labels in the graph: hover a stack to see it, click any label for its menu
+  labelsEl.addEventListener('click', function (e) {
+    var pill = e.target.closest('.pill');
+    if (!pill) return;
+    e.stopPropagation();
+    hideTooltip();
+    var row = pill.closest('.ref-label');
+    var sha = row && row.dataset.sha;
+    if (pill.dataset.stack && sha) openStackList(pill, sha, pill.dataset.stack, true);
+    else if (pill.dataset.ref) openRefMenu(pill, pill.dataset.ref);
+  });
+  labelsEl.addEventListener('mouseover', function (e) {
+    var pill = e.target.closest && e.target.closest('.pill[data-stack]');
+    if (!pill) return;
+    var open = UI.popoverOpen();
+    if (open && open.anchor === pill) return;
+    if (open && !open.hover) return; // a pinned menu stays
+    var row = pill.closest('.ref-label');
+    hideTooltip();
+    openStackList(pill, row.dataset.sha, pill.dataset.stack, false);
+  });
 
   var labelPool = [];
   var labelKey = [];
@@ -912,7 +1101,7 @@
     var k = 0;
     if (S.refsW && D.n) {
       var last = lastVisibleRow();
-      var styleKey = S.theme + '|' + S.refsW + '|' + S.opts.remotes + S.opts.tags;
+      var styleKey = S.theme + '|' + S.refsW + '|' + S.opts.remotes + S.opts.tags + '|' + S.metaGen;
       for (var r = S.first; r <= last; r++) {
         var sha = D.shas[r];
         if (!S.labelWidths.has(sha)) continue;
@@ -927,6 +1116,7 @@
         if (labelKey[k] !== key) {
           labelKey[k] = key;
           el.innerHTML = fittedLabels(sha, S.palette[D.layout.color[r] % S.palette.length]);
+          el.dataset.sha = sha;
         }
         el.style.transform = 'translateY(' + (r * ROW_H - S.top) + 'px)';
         if (el.style.display === 'none') el.style.display = '';
@@ -1086,8 +1276,44 @@
     }).join(' ');
   }
 
+  // the local branch at a commit, if any: checking out a commit means that branch
+  function branchAt(sha) {
+    var refs = S.refsBySha.get(sha) || [];
+    for (var i = 0; i < refs.length; i++) if (refs[i].kind === 'head') return refs[i];
+    return null;
+  }
+  function checkoutButton(sha) {
+    var b = branchAt(sha);
+    var head = S.meta && S.meta.head;
+    if (b && isCurrent(b)) return '<span class="co-cur" title="' + esc(b.name) + ' is checked out">' + ICON_UI.checkout + 'checked out</span>';
+    if (!b && head && !head.ref && head.sha === sha) return '<span class="co-cur" title="HEAD is detached at this commit">' + ICON_UI.checkout + 'checked out</span>';
+    var title = b ? 'Checkout ' + b.name : 'Checkout this commit (detached HEAD)';
+    return '<button type="button" class="copy icon-copy" data-co="' + esc(sha) + '" title="' + esc(title) + '" aria-label="' + esc(title) + '">' + ICON_UI.checkout + '</button>';
+  }
+
+  var diffCache = new Map(); // a commit's diffs never change
+  function commitDiff(sha, f) {
+    var key = sha + '\0' + f.path + '\0' + (f.from || '');
+    var p = diffCache.get(key);
+    if (p) return p;
+    p = fetchJSON('api/diff?sha=' + sha + '&path=' + encodeURIComponent(f.path) + (f.from ? '&from=' + encodeURIComponent(f.from) : ''));
+    diffCache.set(key, p);
+    p.catch(function () { diffCache.delete(key); });
+    if (diffCache.size > 300) diffCache.delete(diffCache.keys().next().value);
+    return p;
+  }
+
+  function openFile(path) {
+    gitOp('open', { path: path }).then(function (res) { toast(res.message); }, function (err) {
+      if (err.status === 403) copyText(path).then(function () { toast(err.message, 6000); });
+      else toast(err.message, 5000);
+    });
+  }
+
+  var detailTree = null;
   function showDetails(r) {
     var sha = D.shas[r];
+    if (changes && changes.isOpen()) changes.close();
     details.hidden = false;
     details.dataset.sha = sha;
     var color = S.palette[D.layout.color[r] % S.palette.length];
@@ -1096,14 +1322,24 @@
       '<div class="refs-line">' + refPills(sha, color) + '</div>' +
       '<pre class="message muted">Loading…</pre>' +
       '<dl class="meta">' +
-      '<dt>Commit</dt><dd><div class="shabox">' + esc(sha) + ' <button type="button" class="copy" data-copy="' + esc(sha) + '">Copy</button></div></dd>' +
+      '<dt>Commit</dt><dd><div class="shabox">' + esc(sha) + ' <button type="button" class="copy" data-copy="' + esc(sha) + '">Copy</button>' +
+      '<span class="co-slot">' + checkoutButton(sha) + '</span></div></dd>' +
       '<dt>Author</dt><dd>' + personHtml(D.author[r], D.email[r], D.at[r], D.shas[r]) + '</dd>' +
       '<dt class="committer-row" hidden>Committer</dt><dd class="committer-row" hidden></dd>' +
       '<dt>Parents</dt><dd>' + shaLinks(D.parents[r]) + '</dd>' +
       '<dt>Children</dt><dd class="children"><span class="muted">…</span></dd>' +
       '</dl>' +
-      '<div class="files-head"><span>Changed files</span><span class="files-sum"></span></div>' +
-      '<ul class="files"><li class="muted">Loading…</li></ul>';
+      '<div class="files-head"><span>Changed files</span><span class="files-sum"></span>' +
+      '<button type="button" class="icon-btn tiny" data-tree="expand" title="Expand all folders" aria-label="Expand all">' + ICON_UI.expand + '</button>' +
+      '<button type="button" class="icon-btn tiny" data-tree="collapse" title="Collapse all folders" aria-label="Collapse all">' + ICON_UI.collapse + '</button></div>' +
+      '<div class="tree files"><div class="muted">Loading…</div></div><div class="files-note"></div>';
+    detailTree = new UI.FileTree(detailsBody.querySelector('.files'), {
+      getDiff: function (f) { return commitDiff(sha, f); },
+      diffMode: function () { return prefs.diffMode; },
+      setDiffMode: function (m) { savePrefs({ diffMode: m }); },
+      canOpen: function (f) { return f.status !== 'D'; },
+      openFile: function (f) { openFile(f.path); },
+    });
     // Holding j/ArrowDown must not fire a git request per row: wait until the
     // selection settles (cached commits show at once).
     clearTimeout(detailsTimer);
@@ -1120,6 +1356,8 @@
     var color = S.palette[D.layout.color[r] % S.palette.length];
     var refsLine = detailsBody.querySelector('.refs-line');
     if (refsLine) refsLine.innerHTML = refPills(sha, color);
+    var slot = detailsBody.querySelector('.co-slot');
+    if (slot) slot.innerHTML = checkoutButton(sha);
     var kids = detailsBody.querySelector('.children');
     if (kids) kids.innerHTML = shaLinks(childrenOf(r).map(function (i) { return D.shas[i]; }));
   }
@@ -1149,31 +1387,26 @@
       renderFiles(res, res.merge);
     }).catch(function (err) {
       if (details.dataset.sha !== sha) return;
-      detailsBody.querySelector('.files').innerHTML = '<li class="muted">' + esc(err.message) + '</li>';
+      var el = detailsBody.querySelector('.files');
+      el.innerHTML = '<div class="muted">' + esc(err.message) + '</div>';
+      el.dataset.filesReady = 'error';
     });
   }
 
   function renderFiles(res, isMerge) {
     var adds = 0, dels = 0;
-    var html = res.files.map(function (f) {
-      var a = f.added, d = f.deleted;
-      adds += a || 0; dels += d || 0;
-      var tot = (a || 0) + (d || 0);
-      var blocks = 5, na = tot ? Math.round(blocks * (a || 0) / tot) : 0, nd = tot ? Math.min(blocks - na, Math.round(blocks * (d || 0) / tot)) : 0;
-      var bar = '';
-      for (var i = 0; i < blocks; i++) bar += '<i class="' + (i < na ? 'a' : i < na + nd ? 'd' : '') + '"></i>';
-      var num = f.status ? '<span class="muted">' + esc({ A: 'added', D: 'deleted', M: 'modified', T: 'type changed' }[f.status[0]] || f.status) + '</span>'
-        : a === null ? '<span class="muted">binary</span>' : '<span class="a">+' + a + '</span><span class="d">−' + d + '</span>';
-      var path = f.from ? f.from + ' → ' + f.path : f.path;
-      return '<li title="' + esc(path) + '"><span class="path"><bdi>' + esc(path) + '</bdi></span><span class="num">' + num + '</span><span class="bar">' + bar + '</span></li>';
-    }).join('');
-    if (!res.files.length) html = '<li class="muted">No changes' + (isMerge ? ' against the first parent' : '') + '</li>';
-    if (res.truncated) html += '<li class="muted">… and ' + (res.total - res.files.length) + ' more files</li>';
-    if (res.limited) html += '<li class="muted">Line counts unavailable: the file contents are not in this (partial) clone, and gitgraph never downloads them.</li>';
-    detailsBody.querySelector('.files').innerHTML = html;
+    res.files.forEach(function (f) { adds += f.added || 0; dels += f.deleted || 0; });
+    var el = detailsBody.querySelector('.files');
+    var notes = [];
+    if (!res.files.length) notes.push('No changes' + (isMerge ? ' against the first parent' : ''));
+    if (res.truncated) notes.push('… and ' + (res.total - res.files.length) + ' more files');
+    if (res.limited) notes.push('Line counts unavailable: the file contents are not in this (partial) clone, and gitgraph never downloads them.');
+    if (res.files.length) detailTree.setFiles(res.files); else el.innerHTML = '';
+    detailsBody.querySelector('.files-note').innerHTML = notes.map(function (n) { return '<div class="muted">' + esc(n) + '</div>'; }).join('');
     detailsBody.querySelector('.files-sum').innerHTML = res.total + (res.total === 1 ? ' file' : ' files') +
       ' · <span style="color:var(--add)">+' + adds + '</span> <span style="color:var(--del)">−' + dels + '</span>' +
       (isMerge ? ' <span class="muted">(vs first parent)</span>' : '');
+    el.dataset.filesReady = '1';
   }
 
   function closeDetails() {
@@ -1183,10 +1416,15 @@
   }
 
   detailsBody.addEventListener('click', function (e) {
-    var t = e.target.closest('[data-goto],[data-copy]');
+    var t = e.target.closest('[data-goto],[data-copy],[data-co],[data-tree],.refs-line .pill[data-ref]');
     if (!t) return;
     if (t.dataset.goto) selectSha(t.dataset.goto);
-    else copyText(t.dataset.copy);
+    else if (t.dataset.copy) copyText(t.dataset.copy);
+    else if (t.dataset.co) {
+      var b = branchAt(t.dataset.co);
+      if (b) checkout({ ref: b.full }, b.name); else checkout({ sha: t.dataset.co }, t.dataset.co.slice(0, 10));
+    } else if (t.dataset.tree) detailTree.expandAll(t.dataset.tree === 'expand');
+    else openRefMenu(t, t.dataset.ref);
   });
   $('details-close').addEventListener('click', closeDetails);
 
@@ -1341,24 +1579,37 @@
     if (!dragging) return;
     dragging = false;
     splitter.classList.remove('dragging');
-    storageSet('gitgraph.graphW', String(S.userGraphW));
+    savePrefs({ graphW: S.userGraphW });
   }
   splitter.addEventListener('pointerup', endDrag);
   splitter.addEventListener('pointercancel', endDrag);
   splitter.addEventListener('dblclick', function () {
     S.userGraphW = null;
-    try { localStorage.removeItem('gitgraph.graphW'); } catch (e) { /* ignore */ }
+    savePrefs({ graphW: null });
     schedule();
   });
 
   window.addEventListener('resize', schedule);
+  // the list also changes width when a side panel opens or its content loads
+  if (window.ResizeObserver) new ResizeObserver(function () { schedule(); }).observe(viewport);
 
   // keyboard
   document.addEventListener('keydown', function (e) {
     var tag = (e.target && e.target.tagName) || '';
     var typing = tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
+    if (typing && e.key === 'Escape' && changes.isOpen() && changesEl.contains(e.target)) { closeChanges(); return; }
+    if (document.querySelector('.dialog')) return; // a confirm dialog handles its own keys
     if ((e.metaKey || e.ctrlKey) && (e.key === 'f' || e.key === 'F')) {
       e.preventDefault(); searchInput.focus(); searchInput.select(); return;
+    }
+    if (FRAMED && (e.key === 'F5' || ((e.metaKey || e.ctrlKey) && (e.key === 'r' || e.key === 'R')))) {
+      e.preventDefault(); reloadAll(true); refreshStatus(); return;
+    }
+    if (FRAMED && (e.ctrlKey || e.metaKey) && /^(w|t|Tab|PageUp|PageDown|[1-9])$/.test(e.key)) {
+      // tab shortcuts belong to the window shell
+      e.preventDefault();
+      window.parent.postMessage({ gitgraph: 'key', key: e.key, shift: e.shiftKey }, '*');
+      return;
     }
     if (!overlay.hidden) {
       if (e.key === 'Escape' || e.key === '?') { closeHelp(); e.preventDefault(); }
@@ -1388,8 +1639,12 @@
       case 'ArrowLeft': S.graphX = Math.max(0, S.graphX - LANE_W * 3); schedule(); break;
       case 'ArrowRight': S.graphX = Math.min(Math.max(0, graphContentW() - S.paneW), S.graphX + LANE_W * 3); schedule(); break;
       case 'Enter': if (S.selected >= 0) { if (details.hidden) showDetails(S.selected); else closeDetails(); } break;
+      case 'b': openPicker(); break;
+      case 'C': if (!changesBtn.hidden) { if (changes.isOpen()) closeChanges(); else openChanges(); } break;
+      case 'F': doFetch(); break;
       case 'Escape':
-        if (!details.hidden) closeDetails();
+        if (changes.isOpen()) closeChanges();
+        else if (!details.hidden) closeDetails();
         else if (S.query) { searchInput.value = ''; runSearchNow(); }
         else { S.selected = -1; S.pendingSelSha = null; schedule(); }
         break;
@@ -1398,7 +1653,7 @@
       case 'h': if (D.headRow >= 0) select(D.headRow, { center: true }); break;
       case 'y': if (S.selected >= 0) copyText(D.shas[S.selected]); break;
       case '/': searchInput.focus(); searchInput.select(); break;
-      case 'r': reloadAll(true); break;
+      case 'r': reloadAll(true); refreshStatus(); break;
       case 'n': stepMatch(1); break;
       case 'N': stepMatch(-1); break;
       case '?': openHelp(); break;
@@ -1510,6 +1765,7 @@
     rem.title = all ? 'Show remote-tracking branches' : 'Show remote branch labels';
     tags.title = all ? 'Show tags' : 'Show tag labels';
     if (scopeSel.value !== S.opts.scope) scopeSel.value = S.opts.scope;
+    syncPicker();
   }
 
   function fillScope() {
@@ -1547,8 +1803,111 @@
   $('toggle-tags').addEventListener('click', function () { S.opts.tags = !S.opts.tags; syncControls(); load(true); });
   scopeSel.addEventListener('change', function () { S.opts.scope = scopeSel.value; syncControls(); load(false); viewport.focus(); });
 
+  // ------------------------------------------------- branch and tag picker
+  // A popover over the hidden <select>: filter box, All / Branches / Tags, the
+  // views (all, local, current) and every ref with a Checkout icon.
+  var picker = $('picker');
+  var pickerLabel = $('picker-label');
+  var PICK_MAX = 200;
+  var pick = { kind: 'all', q: '', active: 0 };
+  function scopeLabel() {
+    var o = scopeSel.options[scopeSel.selectedIndex];
+    return o ? o.textContent : 'All branches';
+  }
+  function syncPicker() {
+    pickerLabel.textContent = scopeLabel();
+    var ref = S.opts.scope.indexOf('ref:') === 0 ? refByFull(S.opts.scope.slice(4)) : null;
+    picker.classList.toggle('narrowed', S.opts.scope !== 'all');
+    picker.innerHTML = (ref ? iconFor(ref.kind) : '') + '<span id="picker-label">' + esc(scopeLabel()) + '</span>' +
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+    pickerLabel = $('picker-label');
+  }
+  function pickerRows() {
+    var q = pick.q.toLowerCase();
+    var groups = [['head', 'Local branches'], ['remote', 'Remote branches'], ['tag', 'Tags']].filter(function (g) {
+      return pick.kind === 'all' || (pick.kind === 'branches' ? g[0] !== 'tag' : g[0] === 'tag');
+    });
+    var html = '', shown = 0, hidden = 0, idx = 0;
+    if (!q && pick.kind === 'all') {
+      [['all', 'All branches & tags'], ['local', 'Local branches only'], ['head', 'Current branch only']].forEach(function (v) {
+        html += '<div class="it view-row' + (S.opts.scope === v[0] ? ' selected' : '') + (idx === pick.active ? ' active' : '') +
+          '" role="option" data-scope="' + v[0] + '" data-idx="' + (idx++) + '">' + ICON_UI.filter + '<span>' + esc(v[1]) + '</span></div>';
+      });
+    }
+    groups.forEach(function (g) {
+      var list = S.meta.refs.filter(function (r) { return r.kind === g[0] && (!q || r.name.toLowerCase().indexOf(q) !== -1); });
+      if (g[0] === 'tag') list = list.slice().reverse(); // newest-looking names first
+      if (!list.length) return;
+      html += '<div class="pop-cap">' + g[1] + ' <span>' + list.length + '</span></div>';
+      list.forEach(function (r) {
+        if (shown >= PICK_MAX) { hidden++; return; }
+        shown++;
+        html += refRowHtml(r, { q: pick.q, active: idx === pick.active, selected: S.opts.scope === 'ref:' + r.full }).replace('class="it ref-row', 'data-idx="' + (idx++) + '" class="it ref-row');
+      });
+    });
+    if (hidden) html += '<div class="pop-more">' + hidden.toLocaleString() + ' more — type to narrow the list</div>';
+    if (!idx) html += '<div class="pop-more">Nothing matches “' + esc(pick.q) + '”</div>';
+    pick.count = idx;
+    return html;
+  }
+  function openPicker() {
+    if (!S.meta) return;
+    if (UI.popoverOpen() && UI.popoverOpen().anchor === picker) { UI.closePopover(); return; }
+    pick.q = '';
+    pick.active = -1;
+    var kinds = [['all', 'All'], ['branches', 'Branches'], ['tags', 'Tags']];
+    var pop = UI.popover(picker,
+      '<div class="pk-top"><input type="search" class="pk-filter" placeholder="Filter branches and tags" aria-label="Filter branches and tags" autocomplete="off" spellcheck="false">' +
+      '<div class="segmented small" role="group" aria-label="Kind">' + kinds.map(function (k) {
+        return '<button type="button" data-kind="' + k[0] + '" aria-pressed="' + (pick.kind === k[0]) + '">' + k[1] + '</button>';
+      }).join('') + '</div></div><div class="pk-list" role="listbox">' + pickerRows() + '</div>',
+      { cls: 'picker-pop', role: 'dialog', onClose: function () { picker.setAttribute('aria-expanded', 'false'); } });
+    picker.setAttribute('aria-expanded', 'true');
+    var input = pop.el.querySelector('.pk-filter');
+    var listEl = pop.el.querySelector('.pk-list');
+    function redraw() { listEl.innerHTML = pickerRows(); var a = listEl.querySelector('.active'); if (a) a.scrollIntoView({ block: 'nearest' }); }
+    input.focus();
+    input.addEventListener('input', function () { pick.q = input.value.trim(); pick.active = pick.q ? 0 : -1; redraw(); });
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        pick.active = Math.max(0, Math.min(pick.count - 1, pick.active + (e.key === 'ArrowDown' ? 1 : -1)));
+        redraw();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        var a = listEl.querySelector('.active') || listEl.querySelector('[data-idx]');
+        if (!a) return;
+        if (e.ctrlKey || e.metaKey) { var co = a.querySelector('[data-checkout]'); if (co) co.click(); }
+        else a.click();
+      }
+    });
+    pop.el.addEventListener('click', function (e) {
+      var k = e.target.closest('[data-kind]');
+      if (k) {
+        pick.kind = k.dataset.kind;
+        pop.el.querySelectorAll('[data-kind]').forEach(function (b) { b.setAttribute('aria-pressed', String(b === k)); });
+        pick.active = pick.q ? 0 : -1;
+        redraw();
+        input.focus();
+        return;
+      }
+      var v = e.target.closest('[data-scope]');
+      if (v) {
+        UI.closePopover();
+        S.opts.scope = v.dataset.scope;
+        syncControls();
+        load(false);
+        viewport.focus({ preventScroll: true });
+        return;
+      }
+      refListClick(e);
+    });
+  }
+  picker.addEventListener('click', openPicker);
+
   function applyMeta(meta) {
     S.meta = meta;
+    S.metaGen = (S.metaGen || 0) + 1;
     var map = new Map();
     var order = { head: 0, remote: 1, tag: 2 };
     meta.refs.slice().sort(function (a, b) {
@@ -1565,6 +1924,7 @@
     var head = meta.head.ref ? meta.head.ref.replace(/^refs\/heads\//, '') : (meta.head.sha ? 'detached @ ' + meta.head.sha.slice(0, 7) : 'no commits');
     $('repo-head').textContent = '⎇ ' + head;
     document.title = meta.repo + ' · gitgraph';
+    if (FRAMED) window.parent.postMessage({ gitgraph: 'title', title: meta.repo, path: meta.path, head: head }, '*');
     fillScope();
     syncControls();
   }
@@ -1587,13 +1947,99 @@
     });
   }
 
+  // ------------------------------------------------ fetch, commit, push
+  var fetchBtn = $('fetch'), fetchAge = $('fetch-age');
+  var changesBtn = $('changes'), changesCount = $('changes-count');
+  var changesEl = $('changes-panel');
+  var fetchedAt = null;
+  var tabHidden = false; // the shell shows another tab
+
+  function ageText(t) {
+    if (!t) return 'never';
+    var s = Date.now() / 1000 - t;
+    return s < 60 ? 'just now' : relTime(t);
+  }
+  function syncFetchAge() {
+    fetchAge.textContent = ageText(fetchedAt);
+    fetchBtn.title = 'Download new commits from every remote (git fetch --all)\nLast fetched: ' +
+      (fetchedAt ? absTime(fetchedAt) : 'never');
+  }
+  setInterval(function () { if (!fetchBtn.hidden) syncFetchAge(); }, 30000);
+
+  var changes = new UI.ChangesPanel({
+    el: changesEl,
+    getJSON: fetchJSON,
+    post: gitOp,
+    toast: toast,
+    diffMode: function () { return prefs.diffMode; },
+    setDiffMode: function (m) { savePrefs({ diffMode: m }); },
+    openFile: openFile,
+    onChanged: function () { reloadAll(true); },
+    onClose: function () { closeChanges(); },
+    onCount: function (n, st, err) {
+      if (err) { // e.g. a bare repository: there is nothing to commit
+        if (err.status === 400) { changesBtn.hidden = true; fetchBtn.hidden = true; }
+        return;
+      }
+      changesBtn.hidden = false;
+      changesCount.hidden = !n;
+      changesCount.textContent = n > 999 ? '999+' : String(n);
+      changesBtn.title = n ? plural(n, 'changed file') + ': commit, push, stash or discard them' :
+        (st.branch.ahead ? plural(st.branch.ahead, 'commit') + ' to push' : 'Nothing to commit');
+      changesBtn.classList.toggle('quiet', !n && !st.branch.ahead && !!st.branch.upstream);
+      fetchBtn.hidden = !st.remotes.length;
+      fetchedAt = st.fetchedAt;
+      syncFetchAge();
+    },
+  });
+  function refreshStatus() {
+    if (tabHidden) return Promise.resolve(null);
+    return changes.refresh(false);
+  }
+  function openChanges() {
+    if (!details.hidden) closeDetails();
+    changes.open();
+    schedule();
+  }
+  function closeChanges() {
+    changes.close();
+    viewport.focus({ preventScroll: true });
+    schedule();
+  }
+  changesBtn.addEventListener('click', function () { if (changes.isOpen()) closeChanges(); else openChanges(); });
+
+  var fetching = false;
+  function doFetch() {
+    if (fetching || fetchBtn.hidden) return;
+    fetching = true;
+    fetchBtn.classList.add('busy');
+    fetchBtn.disabled = true;
+    gitOp('fetch').then(function (res) {
+      fetchedAt = res.fetchedAt || Date.now() / 1000;
+      syncFetchAge();
+      toast('Fetched from ' + plural((changes.st && changes.st.remotes.length) || 1, 'remote'));
+      reloadAll(true);
+      refreshStatus();
+    }, function (err) {
+      UI.alert('Fetch failed', err.message);
+    }).then(function () {
+      fetching = false;
+      fetchBtn.classList.remove('busy');
+      fetchBtn.disabled = false;
+    });
+  }
+  fetchBtn.addEventListener('click', doFetch);
+  // the working tree has no change events: look when the user comes back
+  window.addEventListener('focus', function () { refreshStatus(); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) refreshStatus(); });
+
   // -------------------------------------------------------- live updates
   var PAGE_ID = Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
   var lostTimer = 0;
   var lostShown = false;
   function connectEvents() {
     if (!window.EventSource) return;
-    var es = new EventSource('api/events?page=' + PAGE_ID);
+    var es = new EventSource('api/events?page=' + PAGE_ID + (FRAMED ? '&framed=1' : ''));
     // baseline: the refs the page was built from; 'hello' on (re)connect only
     // matters if something changed in between
     var lastSig = S.meta && S.meta.signature || null;
@@ -1607,6 +2053,7 @@
         if (result === 'applied') {
           lastSig = sig; // only now: a failed refresh is retried below
           toast('Repository changed — graph updated');
+          refreshStatus();
         } else if (result === 'failed') {
           retryTimer = setTimeout(function () { changed({ data: sig }); }, 3000);
         }
@@ -1614,6 +2061,10 @@
     }
     es.addEventListener('hello', changed);
     es.addEventListener('refs', changed);
+    // another gitgraph joined this window: the shell opens it as a tab
+    es.addEventListener('addtab', function (ev) {
+      try { window.parent.postMessage({ gitgraph: 'addtab', url: JSON.parse(ev.data).url }, '*'); } catch (e) { /* ignore */ }
+    });
     es.addEventListener('open', function () {
       clearTimeout(lostTimer);
       lostTimer = 0;
@@ -1623,7 +2074,12 @@
       if (lostTimer) return; // EventSource retries every second; keep the first timer
       lostTimer = setTimeout(function () {
         lostTimer = 0;
-        if (es.readyState !== 1) { lostShown = true; toast('gitgraph server stopped — rerun gitgraph to reconnect', 600000); }
+        if (es.readyState === 1) return;
+        // really gone? (a sleeping laptop or a busy server only looks like it)
+        fetch('favicon.svg', { cache: 'no-store' }).then(function () { /* alive: EventSource reconnects */ }, function () {
+          es.close();
+          serverGone();
+        });
       }, 4000);
     });
     // Tell the server this page is really going away (closed or reloaded), so
@@ -1633,14 +2089,42 @@
     });
   }
 
+  // The gitgraph process ended (its terminal was closed or Ctrl+C): its tab
+  // goes away, and so does a window that only showed this repository.
+  function serverGone() {
+    if (FRAMED) { window.parent.postMessage({ gitgraph: 'gone' }, '*'); return; }
+    try { window.close(); } catch (e) { /* not a window we may close */ }
+    setTimeout(function () { // still here: a normal browser tab
+      lostShown = true;
+      toast('gitgraph server stopped — rerun gitgraph to reconnect', 600000);
+    }, 300);
+  }
+
+  // messages from the window shell (shell.js)
+  if (FRAMED) {
+    window.addEventListener('message', function (e) {
+      if (e.source !== window.parent || !e.data || typeof e.data !== 'object') return;
+      var m = e.data;
+      if (m.gitgraph === 'prefs' && m.prefs) applyPrefs(m.prefs);
+      else if (m.gitgraph === 'visible') {
+        tabHidden = !m.visible;
+        if (!tabHidden) { refreshStatus(); schedule(); viewport.focus({ preventScroll: true }); }
+      } else if (m.gitgraph === 'focus') viewport.focus({ preventScroll: true });
+    });
+  }
+
   // ---------------------------------------------------------------- boot
+  var prefsReady = fetchJSON('api/prefs').then(applyPrefs, function () { /* defaults */ });
   fetchJSON('api/meta').then(function (meta) {
     var d = meta.defaults;
     S.opts = { order: d.order, scope: d.scope, remotes: d.remotes, tags: d.tags };
     applyMeta(meta);
-    load(false);
-    connectEvents();
-    viewport.focus({ preventScroll: true });
+    return prefsReady.then(function () {
+      load(false);
+      if (!SHOT) connectEvents();
+      refreshStatus();
+      viewport.focus({ preventScroll: true });
+    });
   }).catch(function (err) {
     loadingEl.hidden = true;
     emptyEl.hidden = false;
@@ -1650,6 +2134,7 @@
   // test/debug hook (used by the automated UI checks)
   window.__gitgraph = {
     state: S, select: select, selectSha: selectSha, showTooltip: showTooltip, X: X, Y: Y, render: render,
+    changes: changes, openChanges: openChanges, openPicker: openPicker, prefs: prefs, refreshStatus: refreshStatus,
     data: function () { return D; },
     dot: function (r) { // client coordinates of a commit dot
       var rect = bodyEl.getBoundingClientRect();

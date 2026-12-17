@@ -127,6 +127,12 @@ def run_plan(srv, plan, query=""):
     return data["results"]
 
 
+@pytest.fixture(autouse=True)
+def _no_saved_prefs(fresh_prefs):
+    """Every check starts from the default settings (the theme toggle saves one)."""
+    yield
+
+
 LOADED = "window.__gitgraph && !__gitgraph.state.loading && document.querySelectorAll('.rows .row').length > 0"
 MERGE_ROW = "__gitgraph.data().parents.findIndex(function (p) { return p.length > 1; })"
 

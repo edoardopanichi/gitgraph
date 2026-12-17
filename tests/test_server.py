@@ -298,3 +298,139 @@ def test_server_exits_when_no_window(repo):
     t.start()
     t.join(5)
     assert not t.is_alive()
+
+
+# ------------------------------------------------------------------ v2: writes, prefs, tabs
+def post(srv, path, body, origin="same", ctype="application/json", token=True):
+    conn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=30)
+    headers = {"Host": "127.0.0.1:%d" % srv.port, "Content-Type": ctype}
+    if origin == "same":
+        headers["Origin"] = "http://127.0.0.1:%d" % srv.port
+    elif origin:
+        headers["Origin"] = origin
+    data = body if isinstance(body, bytes) else json.dumps(body).encode()
+    conn.request("POST", ("/%s/" % srv.token if token else "/") + path, body=data, headers=headers)
+    res = conn.getresponse()
+    out = res.read()
+    conn.close()
+    try:
+        return res.status, json.loads(out) if out else None
+    except ValueError:
+        return res.status, out
+
+
+def test_git_writes_need_our_origin_and_json(server, repo):
+    (repo.path / "a.txt").write_text("changed\n", encoding="utf-8")
+    body = {"op": "commit", "selected": ["a.txt"], "seen": ["a.txt"], "message": "via api"}
+    assert post(server, "api/git", body, origin=None)[0] == 403
+    assert post(server, "api/git", body, origin="http://evil.example")[0] == 403
+    assert post(server, "api/git", body, origin="http://127.0.0.1:1")[0] == 403
+    assert post(server, "api/git", body, ctype="text/plain")[0] == 415
+    assert post(server, "api/git", b"{not json")[0] == 400
+    assert post(server, "api/git", {"op": "format-disk"})[0] == 400
+    assert post(server, "api/git", body, token=False)[0] == 404
+    repo.git("config", "user.name", "Alice Example")
+    repo.git("config", "user.email", "alice@example.com")
+    status, res = post(server, "api/git", body)
+    assert status == 200 and res["ok"], res
+    assert repo.git("log", "-1", "--format=%s") == "via api"
+
+
+def test_status_and_diff_endpoints(server, repo):
+    (repo.path / "a.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
+    status, st = get_json(server, "api/status")
+    assert status == 200 and [f["path"] for f in st["files"]] == ["a.txt"]
+    status, d = get_json(server, "api/wdiff?path=a.txt")
+    assert status == 200 and "+three" in d["text"]
+    status, d = get_json(server, "api/diff?sha=%s&path=a.txt" % repo.shas["m1"])
+    assert status == 200 and "+two" in d["text"]
+    assert get_json(server, "api/diff?sha=%s&path=nope.txt" % repo.shas["m1"])[0] == 400
+    assert get_json(server, "api/wdiff?path=c.txt")[0] == 404
+
+
+def test_prefs_are_shared_and_validated(server, fresh_prefs):
+    assert get_json(server, "api/prefs") == (200, {})
+    assert post(server, "api/prefs", {"theme": "dark", "graphW": 240})[0] == 200
+    assert get_json(server, "api/prefs") == (200, {"theme": "dark", "graphW": 240})
+    assert post(server, "api/prefs", {"theme": "neon"})[0] == 400
+    assert post(server, "api/prefs", {"graphW": True})[0] == 400
+    assert post(server, "api/prefs", {"theme": "light"}, origin=None)[0] == 403
+    with open(fresh_prefs, encoding="utf-8") as fh:
+        assert json.load(fh) == {"theme": "dark", "graphW": 240}
+
+
+def open_link(srv, query=""):
+    conn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=10)
+    conn.request("GET", "/open/" + srv.launch_code + query, headers={"Host": "127.0.0.1:%d" % srv.port})
+    res = conn.getresponse()
+    res.read()
+    conn.close()
+    return res.status, res.getheader("Location")
+
+
+def test_open_redirects_to_shell_tab_or_page(server):
+    assert open_link(server, "?shot=1&theme=dark") == (302, "/%s/?shot=1&theme=dark" % server.token)
+    server.fresh_launch_url()
+    server.app_mode = True
+    assert open_link(server) == (302, "/%s/shell.html" % server.token)
+    server.fresh_launch_url()
+    assert open_link(server, "?tab=1") == (302, "/%s/?framed=1" % server.token)
+    status, _, body = request(server, "shell.html")
+    assert status == 200 and b"shell.js" in body
+
+
+def test_join_adds_a_tab_only_with_the_secret(server, fresh_prefs):
+    from gitgraph import __version__, browser, cli
+
+    url = "http://127.0.0.1:5555/open/%s?tab=1" % ("x" * 24)
+    assert post(server, "../join/hello", {"nonce": "n"}, origin=None, token=False)[0] == 404
+    conn_status = post_join(server, "/join/hello", {"nonce": "n"})[0]
+    assert conn_status == 403  # not an app window: nothing to join
+    server.app_mode = True
+    server.join_secret = "s3cret"
+    server.window_file = as_other_process(browser.write_window_file(server.port, "wrong secret", __version__))
+    assert cli.try_join(url) is False  # the server cannot prove the secret: refused
+    assert server.events._pending == []
+    server.forget_window_file()
+    server.window_file = as_other_process(browser.write_window_file(server.port, "s3cret", __version__))
+    assert post_join(server, "/join/hello", {"nonce": "n"}, origin="http://127.0.0.1:%d" % server.port)[0] == 403
+    assert cli.try_join("http://evil.example/open/abc?tab=1") is False
+    assert cli.try_join(url) is True
+    assert server.events._pending == ['event: addtab\ndata: {"url": "%s"}\n\n' % url]
+    q = server.events.subscribe(framed=True)  # the first tab connects: it gets the queued tab
+    assert q.get_nowait().startswith("event: addtab")
+    server.events.unsubscribe(q)
+    status, hello = post_join(server, "/join/hello", {"nonce": "n"})
+    assert post_join(server, "/join/tab", {"challenge": hello["challenge"], "auth": "0" * 64, "url": url})[0] == 403
+    server.forget_window_file()
+
+
+def as_other_process(path):
+    """A window file as another gitgraph process would leave it (try_join skips its own)."""
+    other = path.replace(os.sep + "%d-" % os.getpid(), os.sep + "%d-" % (os.getpid() + 1))
+    os.replace(path, other)
+    return other
+
+
+def post_join(srv, path, body, origin=None):
+    conn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=10)
+    headers = {"Host": "127.0.0.1:%d" % srv.port, "Content-Type": "application/json"}
+    if origin:
+        headers["Origin"] = origin
+    conn.request("POST", path, body=json.dumps(body).encode(), headers=headers)
+    res = conn.getresponse()
+    out = res.read()
+    conn.close()
+    return res.status, (json.loads(out) if out and res.getheader("Content-Type") == "application/json" else out)
+
+
+def test_stale_window_files_are_removed(fresh_prefs):
+    from gitgraph import __version__, browser, cli
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()  # nothing listens there now
+    as_other_process(browser.write_window_file(port, "s", __version__))
+    assert cli.try_join("http://127.0.0.1:5555/open/%s?tab=1" % ("y" * 24)) is False
+    assert not any(str(port) in name for name in os.listdir(browser.window_dir()))
