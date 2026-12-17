@@ -10,8 +10,14 @@
 
   function svg(d) { return '<svg viewBox="0 0 24 24" aria-hidden="true">' + d + '</svg>'; }
   var ICON = {
-    // an arrow going into a box: "check out", i.e. move into this ref
-    checkout: svg('<path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"/><path d="M3 12h11"/><path d="m10 8 4 4-4 4"/>'),
+    // two branches, an arrow from one over to the other: "switch to this branch"
+    checkout: svg('<path d="M6 8v8"/><path d="M18 16v-6a4 4 0 0 0-4-4h-3.5"/><path d="m13.5 3-3 3 3 3"/>' +
+      '<circle cx="6" cy="5.5" r="2.5" fill="currentColor" stroke="none"/><circle cx="6" cy="18.5" r="2.5" fill="currentColor" stroke="none"/>' +
+      '<circle cx="18" cy="18.5" r="2.5" fill="currentColor" stroke="none"/>'),
+    fullscreen: svg('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'),
+    restore: svg('<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>'),
+    pull: svg('<path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M5 15v4a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-4"/>'),
+    chevron: svg('<path d="m6 9 6 6 6-6"/>'),
     copy: svg('<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>'),
     filter: svg('<path d="M4 6h16M7 12h10M10 18h4"/>'),
     open: svg('<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>'),
@@ -303,6 +309,7 @@
       '<span class="ch-branch"></span>' +
       '<span class="spacer-flex"></span>' +
       '<button type="button" class="icon-btn" data-act="refresh" title="Refresh the list" aria-label="Refresh">' + ICON.refresh + '</button>' +
+      '<button type="button" class="icon-btn" data-wide title="Full width" aria-label="Full width" aria-pressed="false"></button>' +
       '<button type="button" class="icon-btn" data-act="close" title="Close (Esc)" aria-label="Close changes">' + ICON.close + '</button></div>' +
       '<div class="ch-scroll">' +
       '<div class="ch-alert" role="alert" hidden></div>' +

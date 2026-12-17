@@ -331,6 +331,12 @@ def app_window_argv(exe: str, url: str) -> List[str]:
     # The window opens maximized (macOS ignores --start-maximized: there the size is
     # given, and the shell page enlarges the window to the screen).
     size = ["--window-size=1440,900"] if sys.platform == "darwin" else ["--start-maximized"]
+    from .appwindow import browser_flags  # late: appwindow imports this module
+
+    keep = browser_flags()
+    # --disable-extensions only saves a little start-up time, and it stops the browser
+    # from staying up without windows: not with the warm browser
+    extensions = [] if keep else ["--disable-extensions"]
     return [
         exe,
         "--app=" + url,
@@ -338,18 +344,21 @@ def app_window_argv(exe: str, url: str) -> List[str]:
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-sync",
-        "--disable-extensions",
+    ] + extensions + [
         "--disable-background-networking",
         "--disable-component-update",
         "--disable-default-apps",
         "--disable-features=Translate,MediaRouter",
-    ] + size
+    ] + size + keep
 
 
 # ---------------------------------------------------------------- preferences
-# graphW: the graph column width the user dragged (None: automatic)
+# graphW: the graph column width the user dragged (None: automatic); detailsW, changesW:
+# the widths of the commit and changes panels; syncMode: what the Fetch button does
+_PANEL_WIDTHS = (None,) + tuple(range(240, 4001))
 _PREF_VALUES = {"theme": ("light", "dark", None), "diffMode": ("inline", "split"),
-                "graphW": (None,) + tuple(range(40, 4001))}
+                "graphW": (None,) + tuple(range(40, 4001)), "detailsW": _PANEL_WIDTHS,
+                "changesW": _PANEL_WIDTHS, "syncMode": ("fetch", "pull")}
 
 
 def _pref_ok(key: object, value: object) -> bool:
@@ -445,8 +454,47 @@ def _child_env() -> Dict[str, str]:
     return child_env()
 
 
+# how long a page handed straight to the running browser may take to connect
+HAND_OVER_WAIT_S = 10.0
+
+
+def _start_app(argv: List[str], url: str, on_fallback: Optional[Callable[[], Optional[str]]]) -> bool:
+    """Start the app browser with ``argv``; a tab opens later if it fails at once."""
+    kwargs: Dict[str, object] = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | NEW_PROCESS_GROUP
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        # the browser may outlive gitgraph (kept warm): not in the repository's folder
+        os.makedirs(cache_dir(), exist_ok=True)
+        kwargs["cwd"] = cache_dir()
+    except OSError:
+        pass
+    try:
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, env=_child_env(), **kwargs)  # type: ignore[call-overload]
+    except OSError:
+        return False
+    threading.Thread(target=_fallback_if_it_fails, args=(proc, url, on_fallback), daemon=True).start()
+    return True
+
+
+def _start_unless_connected(argv: List[str], url: str, on_fallback: Optional[Callable[[], Optional[str]]],
+                            connected: Callable[[], bool]) -> None:
+    """After a direct hand-over: start the browser the usual way if no page connects."""
+    deadline = time.monotonic() + HAND_OVER_WAIT_S
+    while time.monotonic() < deadline:
+        if connected():
+            return
+        time.sleep(0.1)
+    if not _start_app(argv, url, on_fallback):
+        url = (on_fallback() if on_fallback is not None else None) or url
+        webbrowser.open(url)
+
+
 def open_ui(url: str, mode: str = "app", on_fallback: Optional[Callable[[], Optional[str]]] = None,
-            app_url: Optional[str] = None) -> Tuple[str, str]:
+            app_url: Optional[str] = None, connected: Optional[Callable[[], bool]] = None) -> Tuple[str, str]:
     """Open ``url``; ``mode`` is ``app`` or ``tab``.
 
     Returns ``(kind, label)``: kind is ``app``, ``tab`` or ``none``. If the app
@@ -454,29 +502,24 @@ def open_ui(url: str, mode: str = "app", on_fallback: Optional[Callable[[], Opti
     ``app_url`` (e.g. the private launch file) is used only for the Chromium app
     window; tabs always get ``url``, because handing a file:// URL to the
     system opener may start whatever program owns ``.html`` files.
+    ``connected`` tells whether the page has connected: given, the window may be
+    handed straight to an app browser that already runs (appwindow.hand_over), and
+    the browser is started anyway if the page does not connect in time.
     """
     if mode == "app":
         exe = find_app_browser()
         if exe:
-            kwargs = {}
-            if os.name == "nt":
-                kwargs["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | NEW_PROCESS_GROUP
-            else:
-                kwargs["start_new_session"] = True
-            try:
-                proc = subprocess.Popen(
-                    app_window_argv(exe, app_url or url),
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    env=_child_env(),
-                    **kwargs,
-                )
-            except OSError:
-                proc = None
-            if proc is not None:
-                threading.Thread(target=_fallback_if_it_fails, args=(proc, url, on_fallback), daemon=True).start()
-                return "app", "app window (%s)" % os.path.basename(exe)
+            argv = app_window_argv(exe, app_url or url)
+            label = "app window (%s)" % os.path.basename(exe)
+            if connected is not None:
+                from . import appwindow
+
+                if appwindow.hand_over(argv, appwindow.profile_dir(), appwindow.neutral_cwd()):
+                    threading.Thread(target=_start_unless_connected, args=(argv, url, on_fallback, connected),
+                                     daemon=True).start()
+                    return "app", label
+            if _start_app(argv, url, on_fallback):
+                return "app", label
     if webbrowser.open(url):
         return "tab", "browser tab"
     return "none", "no browser found - open the URL yourself"

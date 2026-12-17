@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<script src="boot.js"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>gitgraph</title>
@@ -40,9 +41,12 @@
   </div>
   <div class="right">
     <span id="stats" class="stats"></span>
-    <button type="button" id="fetch" class="btn" hidden title="Download new commits from every remote (git fetch --all)">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 20h14"/></svg>Fetch<span id="fetch-age" class="btn-note"></span>
-    </button>
+    <div id="sync" class="split" role="group" aria-label="Fetch or pull" hidden>
+      <button type="button" id="fetch" class="btn split-main" title="Download new commits from every remote (git fetch --all)">
+        <span id="fetch-icon" class="btn-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 20h14"/></svg></span><span id="fetch-text">Fetch</span><span id="fetch-age" class="btn-note"></span>
+      </button>
+      <button type="button" id="fetch-menu" class="btn split-arrow" aria-haspopup="menu" title="Fetch or pull" aria-label="Choose fetch or pull"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+    </div>
     <button type="button" id="changes" class="btn pri" hidden title="Commit, push, stash or discard your changes">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M3 12h5.8M15.2 12H21"/></svg>Commit<span id="changes-count" class="btn-count" hidden></span>
     </button>
@@ -78,6 +82,9 @@
   <aside id="details" class="details" hidden>
     <div class="details-head">
       <span class="details-title">Commit</span>
+      <span class="spacer-flex"></span>
+      <span class="co-slot"></span>
+      <button type="button" class="icon-btn" data-wide title="Full width" aria-label="Full width" aria-pressed="false"></button>
       <button type="button" id="details-close" class="icon-btn" title="Close (Esc)" aria-label="Close details"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
     <div id="details-body" class="details-body"></div>

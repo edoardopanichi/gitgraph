@@ -90,7 +90,13 @@ def _private_cache(tmp_path_factory):
     """Settings, window files and launch files go to a throwaway folder, never the user's."""
     old = os.environ.get("GITGRAPH_CACHE_DIR")
     os.environ["GITGRAPH_CACHE_DIR"] = str(tmp_path_factory.mktemp("gitgraph-cache"))
+    keep = os.environ.get("GITGRAPH_KEEP_BROWSER")
+    os.environ["GITGRAPH_KEEP_BROWSER"] = "0"  # no test leaves a browser or reaper running
     yield
+    if keep is None:
+        os.environ.pop("GITGRAPH_KEEP_BROWSER", None)
+    else:
+        os.environ["GITGRAPH_KEEP_BROWSER"] = keep
     if old is None:
         os.environ.pop("GITGRAPH_CACHE_DIR", None)
     else:

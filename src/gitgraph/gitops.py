@@ -1,6 +1,6 @@
 """Working-tree status, diffs and the operations that change a repository.
 
-Everything here runs only when the user presses a button (commit, push, fetch,
+Everything here runs only when the user presses a button (commit, push, fetch, pull,
 stash, discard, checkout, open a file). Inputs are validated: refs must come
 from ``git for-each-ref``, commit ids must be hex, and paths must appear in a
 fresh ``git status`` (or in the commit's own file list), so nothing from the
@@ -441,6 +441,29 @@ def fetch(repo: str) -> Dict[str, object]:
         raise OpError("this repository has no remote")
     _check(run(repo, ["fetch", "--all", "--quiet"], timeout_s=300, network=True), "git fetch")
     return {"ok": True, "message": "Fetched", "fetchedAt": fetched_at(repo)}
+
+
+def pull(repo: str) -> Dict[str, object]:
+    """``git pull`` into the current branch, as the user's settings say (merge, rebase or
+    fast-forward only). Without a terminal git opens no editor: merge commits keep
+    git's own message."""
+    st = status(repo)
+    br = st["branch"]
+    if not br["head"]:  # type: ignore[index]
+        raise OpError("HEAD is detached: check out a branch to pull into it")
+    if not br["upstream"]:  # type: ignore[index]
+        raise OpError("%s has no upstream branch: publish it with Push first" % br["head"])  # type: ignore[index]
+    busy = in_progress(repo)
+    if busy:
+        raise OpError("a %s is in progress: finish or abort it first" % busy)
+    before = br["oid"]  # type: ignore[index]
+    out = _check(run(repo, ["pull", "--no-edit", "--no-stat"], timeout_s=300, network=True,
+                     env={"GIT_MERGE_AUTOEDIT": "no", "GIT_EDITOR": ":", "GIT_SEQUENCE_EDITOR": ":"}),
+                 "git pull")
+    after = gitdata.run_git(repo, ["rev-parse", "--verify", "-q", "HEAD"]).decode("ascii", "replace").strip()
+    message = ("%s is already up to date" if after == before else "Pulled into %s") % br["head"]  # type: ignore[index]
+    return {"ok": True, "message": message, "fetchedAt": fetched_at(repo),
+            "detail": out.decode("utf-8", "replace")[-2000:]}
 
 
 def stash(repo: str, selected: Sequence[str], seen: Sequence[str], message: str = "") -> Dict[str, object]:

@@ -38,6 +38,7 @@ STATIC = {
     "tree.js": ("tree.js", "text/javascript; charset=utf-8"),
     "diff.js": ("diff.js", "text/javascript; charset=utf-8"),
     "ui.js": ("ui.js", "text/javascript; charset=utf-8"),
+    "boot.js": ("boot.js", "text/javascript; charset=utf-8"),
 }
 # Pages may be shown inside the window shell of another gitgraph (another port),
 # and the shell embeds them: frames are allowed between loopback origins only.
@@ -235,13 +236,24 @@ class RepoWatcher(threading.Thread):
         self._stop_event.set()
 
     def _poll(self) -> str:
-        if self._shallow_path is None:
-            try:
-                self._shallow_path = gitdata.shallow_file(self.repo)
-            except gitdata.GitError:
-                # A transient failure must not permanently disable shallow checks.
-                pass
-        return gitdata.repo_signature(self.repo, self._shallow_path)
+        if self._shallow_path is not None:
+            return gitdata.repo_signature(self.repo, self._shallow_path)
+        # first time: ask git where the shallow file is while it lists the refs
+        finder = threading.Thread(target=self._find_shallow, name="gitgraph-shallow", daemon=True)
+        finder.start()
+
+        def found() -> Optional[str]:
+            finder.join(15.0)
+            return self._shallow_path
+
+        return gitdata.repo_signature(self.repo, found)
+
+    def _find_shallow(self) -> None:
+        try:
+            self._shallow_path = gitdata.shallow_file(self.repo)
+        except gitdata.GitError:
+            # A transient failure must not permanently disable shallow checks.
+            pass
 
     def current(self) -> str:
         """Signature matching the repository right now.
@@ -342,6 +354,12 @@ class GitGraphServer(ThreadingHTTPServer):
                     self._avatar_ready = True
         return self._avatar_service
 
+    def _quietly_find_avatars(self) -> None:
+        try:
+            self.avatar_service()
+        except Exception:  # noqa: BLE001 - api/meta asks again and reports the error
+            pass
+
     def meta(self, signature: Optional[str] = None) -> Dict[str, object]:
         """What ``api/meta`` returns. The signature is taken first: a change after
         it is then announced to the page, never missed."""
@@ -375,6 +393,8 @@ class GitGraphServer(ThreadingHTTPServer):
     def warm_up(self) -> None:
         """Start the default walk after taking the watcher baseline, before metadata."""
         started = time.monotonic()
+        # the author-picture host takes its own git calls: alongside the rest
+        threading.Thread(target=self._quietly_find_avatars, name="gitgraph-avatars", daemon=True).start()
         try:
             signature = self.watcher.current()
             opts = self.defaults
@@ -849,6 +869,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = gitops.push(srv.repo)
             elif op == "fetch":
                 result = gitops.fetch(srv.repo)
+            elif op == "pull":
+                result = gitops.pull(srv.repo)
             elif op == "stash":
                 result = gitops.stash(srv.repo, sel, seen, str(body.get("message") or ""))  # type: ignore[arg-type]
             elif op == "discard":

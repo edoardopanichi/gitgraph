@@ -267,12 +267,15 @@ def serve(args: argparse.Namespace, repo: str) -> int:
         ready_fd = os.dup(1)
         _detach_stdio()
     launched: Dict[str, str] = {}
+    lease: Optional[str] = None
     opened = threading.Event()
     if args.no_open:
         opened.set()
     else:
         from .browser import (can_use_launch_file, file_url, find_app_browser, open_ui, write_launch_file,
                               write_window_file)
+
+        from . import appwindow
 
         tab_idle_s = server.lifetime.idle_s
 
@@ -294,7 +297,10 @@ def serve(args: argparse.Namespace, repo: str) -> int:
             server.lifetime.idle_s = server.lifetime.grace_s
         mode = "tab" if args.tab else "app"
         app_url = None
-        if mode == "app" and find_app_browser():
+        app_exe = find_app_browser() if mode == "app" else None
+        if app_exe:
+            # while this runs, the app browser is in use (see appwindow: kept warm, then quit)
+            lease = appwindow.take_lease()
             # this window takes later gitgraphs as tabs (written before the browser starts,
             # so two launches at the same moment find each other)
             server.app_mode = True
@@ -345,11 +351,18 @@ def serve(args: argparse.Namespace, repo: str) -> int:
             try:
                 if joined():
                     launched["how"] = "added as a tab to the open gitgraph window"
+                    opened.set()
+                    appwindow.raise_window(_repo_title(repo))
                     return
-                kind, how = open_ui(server.launch_url, mode, on_fallback=fallback_to_tab, app_url=app_url)
+                kind, how = open_ui(server.launch_url, mode, on_fallback=fallback_to_tab, app_url=app_url,
+                                    connected=lambda: server.lifetime.ever_connected)
                 if kind != "app":
                     as_tab()  # the browser got server.launch_url: keep that link valid
                 launched["how"] = how
+                opened.set()
+                if kind == "app" and app_exe and lease:
+                    time.sleep(3.0)  # after the window is up: nothing competes with the first paint
+                    appwindow.keep_browser_warm()
             finally:
                 opened.set()
 
@@ -374,7 +387,28 @@ def serve(args: argparse.Namespace, repo: str) -> int:
         server.run()
     except KeyboardInterrupt:
         pass
+    finally:
+        if lease:
+            from .appwindow import drop_lease, keep_browser_warm
+            drop_lease(lease)
+            keep_browser_warm()  # the browser stays up without windows: someone must quit it later
     return 0
+
+
+def _repo_title(repo: str) -> str:
+    """The name the window shows for ``repo`` (server._repo_name, without importing it here)."""
+    trimmed = repo.rstrip("/\\")
+    name = os.path.basename(trimmed)
+    if name == ".git":
+        name = os.path.basename(os.path.dirname(trimmed))
+    return name or repo
+
+
+def _preload() -> None:
+    try:
+        from . import browser, server  # noqa: F401
+    except Exception:  # noqa: BLE001 - imported again (and reported) where it is used
+        pass
 
 
 def _safe_console() -> None:
@@ -398,6 +432,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         prog = "gitgraph"
     args = build_parser(prog).parse_args(argv)
     t0 = time.monotonic()
+    # import the server while git looks for the repository (it waits on a process)
+    threading.Thread(target=_preload, name="gitgraph-preload", daemon=True).start()
     try:
         repo = gitdata.find_repo(os.path.abspath(args.path))
     except gitdata.GitError as exc:

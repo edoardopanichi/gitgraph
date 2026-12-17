@@ -13,7 +13,7 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
 #: One commit per line, fields separated by the ASCII unit separator.
 #: Fields: sha, parent shas, committer time, author time, author, email, subject.
@@ -287,8 +287,11 @@ def shallow_file(repo: str) -> str:
     return os.path.join(repo, raw.decode("utf-8", "replace").rstrip("\r\n"))
 
 
-def repo_signature(repo: str, shallow_path: Optional[str] = None) -> str:
-    """Fingerprint drawn refs, HEAD and shallow history, regardless of ref storage."""
+def repo_signature(repo: str, shallow_path: Union[None, str, Callable[[], Optional[str]]] = None) -> str:
+    """Fingerprint drawn refs, HEAD and shallow history, regardless of ref storage.
+
+    ``shallow_path`` may be a function, asked only when the path is needed (None: ask git).
+    """
     h = hashlib.sha1()
     try:
         refs = run_git(repo, ["for-each-ref", "--format=%(HEAD)%(objectname) %(refname)",
@@ -300,6 +303,8 @@ def repo_signature(repo: str, shallow_path: Optional[str] = None) -> str:
             info = head_info(repo, unmarked=True)
             h.update(("%s %s" % (info["sha"], info["ref"])).encode())
         try:
+            if callable(shallow_path):
+                shallow_path = shallow_path()
             with open(shallow_path or shallow_file(repo), "rb") as fh:
                 h.update(b"shallow:" + fh.read())
         except FileNotFoundError:

@@ -109,6 +109,10 @@
     if (p.theme === 'light' || p.theme === 'dark' || p.theme === null) out.theme = p.theme;
     if (p.diffMode === 'inline' || p.diffMode === 'split') out.diffMode = p.diffMode;
     if (p.graphW === null || (typeof p.graphW === 'number' && p.graphW >= 40 && p.graphW <= 4000)) out.graphW = p.graphW;
+    ['detailsW', 'changesW'].forEach(function (k) {
+      if (p[k] === null || (typeof p[k] === 'number' && p[k] >= 240 && p[k] <= 4000)) out[k] = p[k];
+    });
+    if (p.syncMode === 'fetch' || p.syncMode === 'pull') out.syncMode = p.syncMode;
     return out;
   }
 

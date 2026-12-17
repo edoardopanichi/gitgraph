@@ -12,8 +12,8 @@ gitgraph          # or: git graph
 A window opens with the whole history: colored branch lanes, merge curves, branch and tag
 labels, a date column, and the full commit message when you hover a commit dot. From the same
 window you can look at every file's diff, check out a branch, tag or commit, and commit, push,
-fetch, stash or discard your changes. It works the same for GitHub, GitLab or purely local
-repositories. gitgraph talks to a remote only when you press **Fetch**, **Push** or
+fetch, pull, stash or discard your changes. It works the same for GitHub, GitLab or purely local
+repositories. gitgraph talks to a remote only when you press **Fetch**, **Pull**, **Push** or
 **Publish** (with your usual git credentials); browsing never does (in partial clones it lists
 changed files without line counts rather than downloading file contents; with git older than
 2.44 git itself may still fetch them). The only other network access is for author pictures,
@@ -50,12 +50,20 @@ see below.
   *Commit & Push*, *Commit & Publish* (a branch without upstream is pushed with `-u`), *Push N*
   or *Publish*; *Commit* alone, *Stash* and *Discard…* (with confirmation) sit next to it.
 - **Checkout** from the branch/tag picker, from a label in the graph (click it for a small
-  menu) or from the commit details. If git refuses (for example because of local changes),
-  nothing changes and gitgraph shows git's reason.
-- **Fetch** button (`Shift+F`) with the time of the last fetch.
+  menu) or with the *Checkout* button at the top of the commit details. If git refuses (for
+  example because of local changes), nothing changes and gitgraph shows git's reason.
+- **Fetch** button (`Shift+F`) with the time of the last fetch. Its arrow menu turns it into a
+  **Pull** button (`git pull` into the current branch, as your git settings say: merge, rebase
+  or fast-forward only); the choice is remembered. `Shift+F` always fetches.
+- The commit details and the commit panel can be **dragged wider or narrower** at their left
+  edge (double-click: default width), and widened over the whole window with the button next
+  to the close button.
 - **Several repositories in one window**: a second `gitgraph` while a window is open adds a
-  tab to it (`Ctrl+Tab`, `Ctrl+1..9`, `Ctrl+W`). Ending a gitgraph process closes its tab; the
-  window closes with its last tab.
+  tab to it (`Ctrl+Tab`, `Ctrl+1..9`, `Ctrl+W`) and brings the window to the front. Ending a
+  gitgraph process closes its tab; the window closes with its last tab.
+- **Quick to open again**: on Windows and Linux the app window's browser stays running, without
+  windows, for 20 minutes after the last gitgraph ends (`GITGRAPH_KEEP_BROWSER`), so the next
+  launch skips the browser's cold start. macOS keeps it running by itself.
 - **Fast on big histories**: `git log` is streamed into the page, the layout is incremental and
   only the visible rows are drawn. git/git (86k commits, 282 lanes) shows its first screen
   right away and is fully laid out in about 1.4 s, most of it spent inside `git log` itself.
@@ -134,7 +142,7 @@ This installs the newest release from `main`; it does nothing until a new versio
 [CHANGELOG.md](CHANGELOG.md)). A specific release, a branch or a local clone:
 
 ```sh
-pipx install --force git+https://github.com/edoardopanichi/gitgraph.git@v2.0.0
+pipx install --force git+https://github.com/edoardopanichi/gitgraph.git@v2.1.0
 pipx install --force git+https://github.com/edoardopanichi/gitgraph.git@<branch>
 pipx install --force /path/to/your/clone
 ```
@@ -193,6 +201,7 @@ Environment variables:
 | `GITGRAPH_EDITOR` | Editor command for opening text files, e.g. `code --wait` (default: VS Code when installed, otherwise Notepad, TextEdit or the Linux default app). |
 | `GITGRAPH_NO_JOIN` | Any value: always open a new window instead of a tab in the open one. |
 | `GITGRAPH_CACHE_DIR` | Cache folder to use instead of the default one. |
+| `GITGRAPH_KEEP_BROWSER` | Minutes the app window's browser stays running without windows after the last gitgraph ends (Windows and Linux; default 20, `0`: quit with the last window). |
 
 ### Author pictures
 
@@ -311,8 +320,19 @@ flowchart LR
   itself (exact `Origin`, JSON body) and name the exact file list the page showed, so a stale
   page cannot commit or discard something you have not seen. Opening a file never runs
   executables or scripts.
-- `src/gitgraph/gitops.py`: working-tree status, commit, push, fetch, stash, discard, checkout,
-  diffs and "open file"; one git write at a time per repository.
+- `src/gitgraph/gitops.py`: working-tree status, commit, push, fetch, pull, stash, discard,
+  checkout, diffs and "open file"; one git write at a time per repository.
+- `src/gitgraph/appwindow.py`: keeps the app browser warm between launches (it is started with
+  `--keep-alive-for-test`, which keeps it running without windows; a small reaper
+  process quits it once no gitgraph has run for `GITGRAPH_KEEP_BROWSER` minutes, counting the
+  lease files of running gitgraphs), and brings the window to the front when a tab joins it.
+  A new window goes straight to the running browser, with the same message a second browser
+  start would send (`WM_COPYDATA` to its `Chrome_MessageWindow` on Windows, its profile's
+  `SingletonSocket` on Linux and macOS); that skips loading the browser executable again (~0.5 s on
+  Windows). It is not a public interface, so gitgraph still starts the browser the usual way
+  when the page does not connect within 10 s.
+- `src/gitgraph/web/boot.js`: loaded first, it asks for the settings, the metadata and the
+  default history while the rest of the page is still loading.
 - Window tabs: the app window loads `shell.html`, which holds one frame per repository. Each
   server writes a private (0600) window file with a secret; a second launch proves it knows the
   secret (HMAC challenge both ways) and asks the window's server to add its one-time link as a
@@ -337,8 +357,8 @@ All routes live under `/<token>/`.
 | `api/events` | server-sent events: `hello`, then `refs` whenever the refs change |
 | `api/status` | working-tree changes, branch, upstream, ahead/behind, last fetch |
 | `api/diff?sha=&path=` | one file's diff in a commit; `api/wdiff?path=` the same for a working-tree change |
-| `api/prefs` | GET / POST theme, diff mode and graph width, shared by all windows |
-| `POST api/git` | `{op: commit, push, fetch, stash, discard, checkout, open, ...}` |
+| `api/prefs` | GET / POST theme, diff mode, graph and panel widths, Fetch/Pull choice, shared by all windows |
+| `POST api/git` | `{op: commit, push, fetch, pull, stash, discard, checkout, open, ...}` |
 | `POST api/visibility` | the page was hidden or shown (pauses the watcher) |
 | `POST api/bye` | the page is closing (lets the server exit right away) |
 

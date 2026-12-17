@@ -358,6 +358,11 @@ def test_prefs_are_shared_and_validated(server, fresh_prefs):
     assert post(server, "api/prefs", {"theme": "light"}, origin=None)[0] == 403
     with open(fresh_prefs, encoding="utf-8") as fh:
         assert json.load(fh) == {"theme": "dark", "graphW": 240}
+    # panel widths and the Fetch button's mode
+    assert post(server, "api/prefs", {"detailsW": 700, "changesW": None, "syncMode": "pull"})[0] == 200
+    for bad in ({"detailsW": 100}, {"changesW": "700"}, {"syncMode": "push"}, {"detailsW": False}):
+        assert post(server, "api/prefs", bad)[0] == 400, bad
+    assert get_json(server, "api/prefs")[1]["syncMode"] == "pull"
 
 
 def open_link(srv, query=""):

@@ -5,6 +5,7 @@ graph not moving when a commit is clicked, and the window shell with one tab
 per gitgraph process. Same requirements as test_ui.py (Node >= 20, Chromium).
 """
 
+import json
 import os
 import threading
 import time
@@ -275,8 +276,85 @@ def test_details_tree_diff_and_no_sideways_jump(served, project):
     assert res["x0"] == res["x1"] == res["x2"], res  # opening the panel never moves the graph
     assert res["panelW"] <= 0.5 * 1440 + 1
     assert res["mode"] == "split"
-    assert "checked out" in res["coSlot"]
+    assert "checked out" in res["coSlot"].lower()
     check_audit(res)
+
+
+PANEL = "(function(){var p=document.querySelector('.details'),g=p.querySelector('.panel-grip').getBoundingClientRect();" \
+        "return JSON.stringify([Math.round(p.getBoundingClientRect().width), Math.round(g.left+g.width/2)]);})()"
+
+
+def mouse(kind, x, y, buttons=1):
+    return {"cdp": "Input.dispatchMouseEvent", "params": {"type": kind, "x": x, "y": y, "button": "left",
+                                                          "buttons": buttons, "clickCount": 1}}
+
+
+def test_panel_resize_full_width_checkout_and_pull_menu(served, project):
+    res = run_plan(served, {"width": 1280, "height": 800, "steps": [
+        {"until": LOADED},
+        {"eval": "__gitgraph.dot(0)[0]", "name": "x0"},
+        {"clickEval": "var r=document.querySelector('.rows .row .subject').getBoundingClientRect(); JSON.stringify([r.left+20, r.top+r.height/2])"},
+        {"until": "document.querySelector('.details .files[data-files-ready]')"},
+        {"eval": PANEL, "name": "before"},
+        {"eval": "document.querySelector('.details-head .co-slot').textContent", "name": "coSlot"},
+        # drag the left edge 200 px to the left (default width 486 px: the edge is at 794)
+        mouse("mouseMoved", 794, 400, 0), mouse("mousePressed", 794, 400), mouse("mouseMoved", 700, 400),
+        mouse("mouseMoved", 594, 400), mouse("mouseReleased", 594, 400, 0), {"wait": 300},
+        {"eval": PANEL, "name": "after"},
+        {"eval": "__gitgraph.prefs.detailsW", "name": "saved"},
+        {"eval": "__gitgraph.dot(0)[0]", "name": "x1"},
+        shot("v2-details-wider"),
+        # full width hides the graph; back to the side shows it where it was
+        {"eval": js_click('.details [data-wide]')}, {"wait": 200},
+        {"eval": "[Math.round(document.querySelector('.details').getBoundingClientRect().width), getComputedStyle(document.getElementById('viewport')).display].join()", "name": "wide"},
+        shot("v2-details-full"),
+        {"eval": js_click('.details [data-wide]')}, {"wait": 200},
+        {"eval": "getComputedStyle(document.getElementById('viewport')).display", "name": "back"},
+        {"eval": "__gitgraph.dot(0)[0]", "name": "x2"},
+        # the Fetch button's menu switches it to Pull (this branch has no upstream: git's reason shows)
+        {"until": "!document.getElementById('sync').hidden"},
+        {"eval": js_click('#fetch-menu')}, {"wait": 100},
+        {"eval": "document.querySelectorAll('.sync-pop [data-mode]').length", "name": "items"},
+        shot("v2-sync-menu"),
+        {"eval": js_click('.sync-pop [data-mode=pull]')},
+        {"until": "document.querySelector('.dialog-msg')", "timeout": 30000},
+        {"eval": "document.querySelector('.dialog-msg').textContent", "name": "pullMsg"},
+        {"eval": "document.getElementById('fetch-text').textContent", "name": "label"},
+        {"eval": "__gitgraph.prefs.syncMode", "name": "mode"},
+        audit("panel"),
+    ]}, allow_logs=r"status of 400")  # the refused pull
+    before, after = json.loads(res["before"]), json.loads(res["after"])
+    assert before[0] == 486 and abs(before[1] - 794) <= 2, before
+    assert abs(after[0] - 686) <= 2 and res["saved"] == after[0]
+    assert res["x0"] == res["x1"] == res["x2"]  # resizing never moves the graph sideways
+    assert res["wide"] == "1280,none" and res["back"] == "block"
+    assert "checked out" in res["coSlot"].lower()
+    assert res["items"] == 2
+    assert "no upstream" in res["pullMsg"]
+    assert res["label"] == "Pull" and res["mode"] == "pull"
+    with open(os.path.join(os.environ["GITGRAPH_CACHE_DIR"], "prefs.json"), encoding="utf-8") as fh:
+        saved = json.load(fh)
+    assert saved["syncMode"] == "pull" and saved["detailsW"] == res["saved"]
+    check_audit(res)
+
+
+def test_first_load_asks_for_the_history_once_and_menu_keys(served, project):
+    res = run_plan(served, {"width": 1280, "height": 800, "steps": [
+        {"until": LOADED},
+        {"eval": "JSON.stringify(performance.getEntriesByType('resource').map(function (e) { return e.name; })"
+                 ".filter(function (n) { return /api\\/(log|meta|prefs)/.test(n); }))", "name": "requests"},
+        {"until": "!document.getElementById('sync').hidden"},
+        {"eval": js_click('#fetch-menu')}, {"wait": 100},
+        {"eval": "document.activeElement.dataset.mode", "name": "focus0"},
+        {"key": "ArrowDown"}, {"eval": "document.activeElement.dataset.mode", "name": "focus1"},
+        {"key": "Escape"}, {"wait": 100},
+        {"eval": "!document.querySelector('.sync-pop')", "name": "closed"},
+    ]})
+    requests = json.loads(res["requests"])
+    logs = [r for r in requests if "/api/log?" in r]
+    assert len(logs) == 1 and "initial=" in logs[0], requests  # boot.js asked, app.js reused it
+    assert sum("/api/meta" in r for r in requests) == 1 and sum("/api/prefs" in r for r in requests) == 1
+    assert (res["focus0"], res["focus1"], res["closed"]) == ("fetch", "pull", True)
 
 
 SECOND = """
