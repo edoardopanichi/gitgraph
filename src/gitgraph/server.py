@@ -281,6 +281,10 @@ class GitGraphServer(ThreadingHTTPServer):
     daemon_threads = True
     # On Windows SO_REUSEADDR lets another process bind the same port.
     allow_reuse_address = os.name != "nt"
+    # A page opens many connections at once (scripts, settings, metadata, history, events,
+    # pictures). Windows refuses connections beyond the listen backlog outright (the page
+    # sees ERR_CONNECTION_REFUSED) instead of letting them retry: the default of 5 is too few.
+    request_queue_size = 128
 
     def __init__(self, repo: str, port: int = 0, auto_exit: bool = True, verbose: bool = False,
                  default_order: str = "date", default_scope: str = "all",

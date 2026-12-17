@@ -631,3 +631,20 @@ def test_git_process_counts(repo, monkeypatch):
         srv.lifetime.disconnect("p")
         srv.shutdown()
         t.join(5)
+
+
+def test_many_connections_at_once_are_not_refused(repo):
+    """Windows refuses connections beyond the listen backlog: a page opens many at once,
+    while the server may be busy accepting others (here: not accepting at all)."""
+    import socket
+
+    srv = GitGraphServer(str(repo.path), auto_exit=False)
+    socks = []
+    try:
+        for _ in range(40):
+            socks.append(socket.create_connection(("127.0.0.1", srv.port), timeout=5))
+    finally:
+        for s in socks:
+            s.close()
+        srv.server_close()
+    assert len(socks) == 40
