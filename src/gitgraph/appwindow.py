@@ -195,6 +195,39 @@ def _quit_browser(pid: int) -> None:
             pass
 
 
+def singleton_folder(profile: str) -> Optional[str]:
+    """The temporary folder the profile's SingletonSocket links to (Linux, macOS), if any."""
+    try:
+        target = os.readlink(os.path.join(profile, "SingletonSocket"))
+    except (OSError, AttributeError, NotImplementedError):
+        return None
+    return os.path.dirname(os.path.join(profile, target))
+
+
+def remove_singleton_folder(folder: str, pids: List[int], sleep=time.sleep, wait_s: float = 10.0) -> bool:
+    """Remove the browser's temporary singleton folder once ``pids`` have exited.
+
+    Chromium leaves it behind when it is ended with SIGTERM. Only a folder that holds
+    nothing but Chromium's Singleton* entries is removed.
+    """
+    import shutil
+
+    waited = 0.0
+    while any(pid_alive(pid) for pid in pids):
+        if waited >= wait_s:
+            return False
+        sleep(0.25)
+        waited += 0.25
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return False
+    if not names or not all(n.startswith("Singleton") for n in names):
+        return False
+    shutil.rmtree(folder, ignore_errors=True)
+    return not os.path.exists(folder)
+
+
 # ---------------------------------------------------------------- leases
 def _lease_dir() -> str:
     return os.path.join(cache_dir(), "leases")
@@ -325,6 +358,7 @@ def reap(profile: str, seconds: float, check_every_s: float = _CHECK_EVERY_S,
                 idle_since = now
             if now - idle_since >= seconds:
                 pids = browser_pids(profile)  # slow on Windows: a gitgraph may start meanwhile
+                leftover = singleton_folder(profile)
                 for pid in pids:
                     if live_leases():
                         idle_since = None
@@ -333,6 +367,8 @@ def reap(profile: str, seconds: float, check_every_s: float = _CHECK_EVERY_S,
                         continue  # e.g. an older gitgraph's window: never close what is on screen
                     _quit_browser(pid)
                 else:
+                    if pids and leftover:
+                        remove_singleton_folder(leftover, pids, sleep=sleep)
                     return
     finally:
         try:

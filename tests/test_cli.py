@@ -182,7 +182,6 @@ def test_app_window_argv():
             "--disable-default-apps"}.issubset(argv)
     assert "--app=http://127.0.0.1:1/t/" in argv
     assert any(a.startswith("--user-data-dir=") and "gitgraph" in a for a in argv)
-    assert ("--disable-gpu-vsync" in argv) == sys.platform.startswith("linux")
 
 
 def test_app_window_argv_with_the_warm_browser(monkeypatch):

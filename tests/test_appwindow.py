@@ -230,3 +230,32 @@ def test_main_browser_is_found_in_a_rewritten_command_line():
     assert not appwindow.is_main_browser("/opt/chrome --type=renderer --user-data-dir=/c/browser-profile", flag)
     assert not appwindow.is_main_browser("/opt/chrome --user-data-dir=/c/browser-profile2", flag)
     assert not appwindow.is_main_browser("/opt/chrome --user-data-dir=/c", flag)
+
+
+def test_singleton_folder_is_removed_once_the_browser_is_gone(tmp_path):
+    folder = tmp_path / "com.google.Chrome.abc"
+    folder.mkdir()
+    (folder / "SingletonSocket").write_text("")
+    (folder / "SingletonCookie").write_text("")
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    assert appwindow.remove_singleton_folder(str(folder), [proc.pid], sleep=lambda s: None)
+    assert not folder.exists()
+
+    # never a folder with anything else in it, and never while the browser still runs
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "SingletonSocket").write_text("")
+    (other / "notes.txt").write_text("")
+    assert not appwindow.remove_singleton_folder(str(other), [proc.pid], sleep=lambda s: None)
+    assert (other / "notes.txt").exists()
+    assert not appwindow.remove_singleton_folder(str(other), [os.getpid()], sleep=lambda s: None, wait_s=0.5)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Chromium links the singleton socket on Linux and macOS")
+def test_singleton_folder_follows_the_profile_link(tmp_path):
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    os.symlink("/tmp/com.google.Chrome.xyz/SingletonSocket", str(profile / "SingletonSocket"))
+    assert appwindow.singleton_folder(str(profile)) == "/tmp/com.google.Chrome.xyz"
+    assert appwindow.singleton_folder(str(tmp_path / "none")) is None

@@ -337,9 +337,6 @@ def app_window_argv(exe: str, url: str) -> List[str]:
     # --disable-extensions only saves a little start-up time, and it stops the browser
     # from staying up without windows: not with the warm browser
     extensions = [] if keep else ["--disable-extensions"]
-    # Linux (seen on GNOME): the first frames wait for vsync, and the window stays blank
-    # for ~3 s after it opens
-    vsync = ["--disable-gpu-vsync"] if sys.platform.startswith("linux") else []
     return [
         exe,
         "--app=" + url,
@@ -352,7 +349,7 @@ def app_window_argv(exe: str, url: str) -> List[str]:
         "--disable-component-update",
         "--disable-default-apps",
         "--disable-features=Translate,MediaRouter",
-    ] + size + vsync + keep
+    ] + size + keep
 
 
 # ---------------------------------------------------------------- preferences
