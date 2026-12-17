@@ -308,8 +308,12 @@ def serve(args: argparse.Namespace, repo: str) -> int:
             nonlocal app_url
             if mode != "app" or os.environ.get("GITGRAPH_NO_JOIN"):
                 return False
-            if not try_join(server.launch_url + "?tab=1"):
-                return False
+            server.joining = True  # meanwhile, refuse to take others as tabs
+            try:
+                if not try_join(server.launch_url + "?tab=1"):
+                    return False
+            finally:
+                server.joining = False
             deadline = time.monotonic() + _env_float("GITGRAPH_JOIN_TIMEOUT", 8.0)
             while time.monotonic() < deadline:
                 if server.lifetime.ever_connected:

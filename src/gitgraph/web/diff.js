@@ -48,11 +48,16 @@
   }
 
   // [prefix, changed, suffix] lengths for a pair of lines
+  function isHigh(c) { return c >= 0xD800 && c <= 0xDBFF; }
+  function isLow(c) { return c >= 0xDC00 && c <= 0xDFFF; }
   function changedSpan(a, b) {
     var p = 0, max = Math.min(a.length, b.length);
     while (p < max && a.charCodeAt(p) === b.charCodeAt(p)) p++;
     var s = 0;
     while (s < max - p && a.charCodeAt(a.length - 1 - s) === b.charCodeAt(b.length - 1 - s)) s++;
+    // never split a surrogate pair (an emoji): move the edges out of it
+    if (p > 0 && isHigh(a.charCodeAt(p - 1))) p--;
+    if (s > 0 && isLow(a.charCodeAt(a.length - s))) s--;
     return [p, s];
   }
 

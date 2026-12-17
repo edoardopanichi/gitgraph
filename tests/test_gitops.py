@@ -347,7 +347,9 @@ def test_open_file_shows_unknown_binaries_in_their_folder(work):
     calls = []
     (work.path / "thing.pif").write_bytes(b"MZ\x00\x00" * 10)
     res = gitops.open_file(str(work.path), "thing.pif", launcher=calls.append)
-    assert "folder" in res["message"] and calls[-1][0] in ("explorer.exe", "open", "xdg-open")
+    cmd = calls[-1]
+    assert "folder" in res["message"]
+    assert cmd.startswith("explorer.exe /select,") if isinstance(cmd, str) else cmd[0] in ("open", "xdg-open")
     assert calls[-1] != ("startfile", os.path.realpath(str(work.path / "thing.pif")))
 
 
@@ -397,3 +399,62 @@ def test_new_symlink_diff_shows_the_link_not_the_target(work, tmp_path):
     os.symlink(str(secret), str(work.path / "link"))
     res = gitops.worktree_diff(str(work.path), "link")
     assert "do not show" not in res["text"] and str(secret) in res["text"]
+
+
+def test_discard_a_new_file_edited_after_staging(work):
+    write(work, "new.txt", "one\n")
+    work.git("add", "new.txt")
+    write(work, "new.txt", "two\n")  # AM
+    assert files(gitops.status(str(work.path)))["new.txt"]["status"] == "A"
+    gitops.discard(str(work.path), ["new.txt"], all_paths(work))
+    assert not (work.path / "new.txt").exists() and all_paths(work) == []
+
+
+def test_discard_refuses_to_delete_a_folder_that_replaced_a_file(work):
+    os.remove(str(work.path / "a.txt"))
+    write(work, "a.txt/precious.txt", "keep me\n")
+    seen = all_paths(work)
+    with pytest.raises(gitops.OpError, match="now a folder"):
+        gitops.discard(str(work.path), ["a.txt"], seen)
+    assert (work.path / "a.txt" / "precious.txt").exists()
+
+
+def test_discard_refuses_to_delete_a_file_that_replaced_a_folder(work):
+    import shutil
+    shutil.rmtree(str(work.path / "docs"))
+    write(work, "docs", "a file now\n")
+    seen = all_paths(work)
+    with pytest.raises(gitops.OpError, match="now a file"):
+        gitops.discard(str(work.path), ["docs/readme.md"], seen)
+    assert (work.path / "docs").read_text(encoding="utf-8") == "a file now\n"
+
+
+def test_commit_all_keeps_a_git_rm_cached_removal(work):
+    work.git("rm", "-q", "--cached", "a.txt")
+    write(work, "b.txt", "other\n")
+    seen = all_paths(work)
+    with pytest.raises(gitops.OpError, match="kept on disk"):
+        gitops.commit(str(work.path), ["a.txt"], seen, "partial")
+    gitops.commit(str(work.path), seen, seen, "Stop tracking a.txt")
+    assert "a.txt" not in work.git("ls-files").split()
+    assert (work.path / "a.txt").exists()
+
+
+def test_commit_error_shows_the_reason_from_stdout():
+    with pytest.raises(gitops.OpError, match="nothing to commit"):
+        gitops._check((1, b"nothing to commit, working tree clean\n", b"warning: LF will be replaced\n"), "x")
+
+
+def test_reveal_quotes_paths_with_spaces_on_windows():
+    cmd = gitops._reveal(os.path.join(os.sep, "some dir", "a b,c.bin"))
+    if os.name == "nt":
+        assert cmd == 'explorer.exe /select,"%s"' % os.path.join(os.sep, "some dir", "a b,c.bin")
+    else:
+        assert isinstance(cmd, list)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="CreateProcess needs the full name of a command only on Windows")
+def test_editor_command_is_resolved_on_windows(monkeypatch):
+    monkeypatch.setenv("GITGRAPH_EDITOR", "git --version")
+    ed = gitops._editor()
+    assert os.path.isabs(ed[0]) and ed[1] == "--version"

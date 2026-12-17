@@ -2037,7 +2037,7 @@
     var head = meta.head.ref ? meta.head.ref.replace(/^refs\/heads\//, '') : (meta.head.sha ? 'detached @ ' + meta.head.sha.slice(0, 7) : 'no commits');
     $('repo-head').textContent = '⎇ ' + head;
     document.title = meta.repo + ' · gitgraph';
-    if (FRAMED) window.parent.postMessage({ gitgraph: 'title', title: meta.repo, path: meta.path, head: head }, '*');
+    if (FRAMED) window.parent.postMessage({ gitgraph: 'title', title: meta.repo, path: meta.path, head: head, theme: S.theme }, '*');
     fillScope();
     syncControls();
   }
@@ -2151,12 +2151,15 @@
   });
   // a page nobody sees (another tab of the window, a minimized window) lets the
   // server stop polling the repository; it catches up as soon as it is shown
-  var reportedVisible = true;
+  var reportedVisible = true, visibilitySeq = 0;
   function reportVisibility() {
     var visible = !tabHidden && !document.hidden;
     if (visible === reportedVisible || SHOT) return;
     reportedVisible = visible;
-    postJSON('api/visibility', { page: PAGE_ID, visible: visible }).catch(function () { /* old server or gone */ });
+    // numbered: after a quick hide/show the server keeps the newest, whatever arrives last
+    postJSON('api/visibility', { page: PAGE_ID, visible: visible, seq: ++visibilitySeq }).catch(function () {
+      if (visible) reportedVisible = false; // try again on the next change
+    });
   }
 
   // -------------------------------------------------------- live updates

@@ -41,7 +41,9 @@ see below.
 - **Click a commit** for a details panel: full message, author and committer, parents and
   children (clickable), and the changed files as a folder tree (collapsed by default) with
   `+/-` counts. Click a file for its diff, inline or side by side (one button switches, and the
-  choice is remembered); another button opens the file in its default editor.
+  choice is remembered); another button opens the file: text files in your editor, documents,
+  images and media in their default app, anything else (programs, scripts) is only shown in
+  its folder.
 - **Commit & Push** (`Shift+C`): every change (staged, unstaged, new, deleted, renamed,
   conflicted) is listed as a folder tree and selected by default; untick what you don't want.
   One message box: the first paragraph is the title, the rest the body. The main button reads
@@ -180,7 +182,7 @@ Environment variables:
 | `GITGRAPH_STARTUP_TIMEOUT` | Seconds the background server waits for a window to connect (default 60). |
 | `GITGRAPH_NO_AVATARS` | Any value: same as `--no-avatars`. |
 | `GITGRAPH_DEBUG` | Any value: print why author pictures could not be found. |
-| `GITGRAPH_EDITOR` | Editor command for "open file" (default: `code` when installed, otherwise the system's default app). |
+| `GITGRAPH_EDITOR` | Editor command for opening text files, e.g. `code --wait` (default: VS Code when installed, otherwise Notepad, TextEdit or the Linux default app). |
 | `GITGRAPH_NO_JOIN` | Any value: always open a new window instead of a tab in the open one. |
 | `GITGRAPH_CACHE_DIR` | Cache folder to use instead of the default one. |
 

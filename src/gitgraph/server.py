@@ -90,12 +90,12 @@ class Lifetime:
     def disconnect(self, page: str = "") -> None:
         with self._lock:
             self.clients -= 1
-            left = self._pages.get(page, 0) - 1
-            if left > 0:
-                self._pages[page] = left
-            else:
-                self._pages.pop(page, None)
             self._since = time.monotonic()
+            left = self._pages.get(page, 0) - 1
+            if left > 0:  # the page still has another stream (a reconnect overlapping)
+                self._pages[page] = left
+                return
+            self._pages.pop(page, None)
             self._last_page = page
             self._last_announced = page in self._byes
             self._byes.discard(page)
@@ -131,6 +131,14 @@ class Lifetime:
             return now - self._since >= limit
 
 
+def _join_timeout_s() -> float:
+    """How long a launch waits for an open window to take it as a tab (GITGRAPH_JOIN_TIMEOUT)."""
+    try:
+        return max(0.5, float(os.environ.get("GITGRAPH_JOIN_TIMEOUT", "8")))
+    except ValueError:
+        return 8.0
+
+
 class Broadcaster:
     """Fan-out of server-sent events to every open page."""
 
@@ -138,7 +146,11 @@ class Broadcaster:
         self._lock = threading.Lock()
         self._subs: List["queue.Queue[str]"] = []
         self._framed: List["queue.Queue[str]"] = []
-        self._pending: List[str] = []  # for pages inside the window shell, until one connects
+        # for pages inside the window shell, until one connects: (time, message)
+        self._pending: List[Tuple[float, str]] = []
+        # a joining gitgraph gives up after its join timeout and spends its link:
+        # an older request would only add a dead tab
+        self.pending_ttl_s = _join_timeout_s()
 
     def subscribe(self, framed: bool = False) -> "queue.Queue[str]":
         q: "queue.Queue[str]" = queue.Queue()
@@ -146,8 +158,10 @@ class Broadcaster:
             self._subs.append(q)
             if framed:
                 self._framed.append(q)
-                for msg in self._pending:
-                    q.put(msg)
+                now = time.monotonic()
+                for t, msg in self._pending:
+                    if now - t < self.pending_ttl_s:
+                        q.put(msg)
                 self._pending = []
         return q
 
@@ -165,7 +179,7 @@ class Broadcaster:
             if self._framed:
                 self._framed[-1].put(msg)
             elif len(self._pending) < 20:
-                self._pending.append(msg)
+                self._pending.append((time.monotonic(), msg))
 
     def publish(self, event: str, data: str) -> None:
         msg = "event: %s\ndata: %s\n\n" % (event, data)
@@ -192,10 +206,17 @@ class RepoWatcher(threading.Thread):
         # pages that are not on screen (another tab of the window, a minimized
         # window): when every open page is hidden, nobody needs the polling
         self.hidden_pages: Set[str] = set()
+        self._visibility_seq: Dict[str, int] = {}
         self._hidden_lock = threading.Lock()
 
-    def set_visible(self, page: str, visible: bool) -> None:
+    def set_visible(self, page: str, visible: bool, seq: Optional[int] = None) -> None:
         with self._hidden_lock:
+            if seq is not None:  # reports can arrive out of order: keep the newest
+                if seq <= self._visibility_seq.get(page, -1):
+                    return
+                if len(self._visibility_seq) > 256:
+                    self._visibility_seq.clear()
+                self._visibility_seq[page] = seq
             if visible:
                 self.hidden_pages.discard(page)
             elif len(self.hidden_pages) < 64 and page in self.lifetime.connected_pages():
@@ -288,6 +309,9 @@ class GitGraphServer(ThreadingHTTPServer):
         self.app_mode = False
         self.window_file: Optional[str] = None
         self.join_secret = secrets.token_urlsafe(24)
+        # set while this gitgraph itself asks another window to take it as a tab: two
+        # launches at the same moment must not wait on each other
+        self.joining = False
         self._challenges: Dict[str, float] = {}
         self._join_lock = threading.Lock()
         # Signal before locking so read-ahead stops even for a slow history.
@@ -503,6 +527,8 @@ class GitGraphServer(ThreadingHTTPServer):
         """Second join step: the caller answers the challenge; its page is added as a tab."""
         with self._join_lock:
             issued = self._challenges.pop(challenge, None)
+        if self.joining:
+            return False
         if issued is None or time.monotonic() - issued > 30:
             return False
         from .browser import join_mac
@@ -760,7 +786,9 @@ class Handler(BaseHTTPRequestHandler):
                 page = str(body.get("page") or "")
                 if not _PAGE_RE.fullmatch(page):
                     raise ValueError("bad page id")
-                srv.watcher.set_visible(page, bool(body.get("visible")))
+                seq = body.get("seq")
+                srv.watcher.set_visible(page, bool(body.get("visible")),
+                                        seq if isinstance(seq, int) and not isinstance(seq, bool) else None)
                 self._send(204, b"", "text/plain")
             else:
                 self._git(body)

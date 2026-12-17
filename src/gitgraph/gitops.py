@@ -97,7 +97,13 @@ def run(repo: str, args: Sequence[str], timeout_s: float = 60.0, stdin: Optional
             for pipe in (proc.stdout, proc.stderr):
                 if pipe:
                     pipe.close()
-        raise OpError("git %s took longer than %d s and was stopped" % (args[0], timeout_s), 504)
+        msg = "git %s took longer than %d s and was stopped" % (args[0], timeout_s)
+        try:
+            if os.path.exists(os.path.join(git_dir(repo), "index.lock")):
+                msg += "; if git now says index.lock exists, delete .git/index.lock"
+        except gitdata.GitError:
+            pass
+        raise OpError(msg, 504)
     return proc.returncode, out, err
 
 
@@ -107,7 +113,12 @@ def _kill_tree(proc: "subprocess.Popen[bytes]") -> None:
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, creationflags=0x08000000, timeout=15)
         else:
-            os.killpg(proc.pid, signal.SIGKILL)
+            # SIGTERM first: git removes its lock files (index.lock) on the way out
+            os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
     except (OSError, subprocess.SubprocessError):
         proc.kill()
 
@@ -122,7 +133,8 @@ def _has_ssh_command(repo: str) -> bool:
 def _check(result: Tuple[int, bytes, bytes], what: str) -> bytes:
     rc, out, err = result
     if rc != 0:
-        msg = (err or out).decode("utf-8", "replace").strip()
+        # the reason can be on either stream (commit prints "nothing to commit" on stdout)
+        msg = b"\n".join(x.strip() for x in (err, out) if x.strip()).decode("utf-8", "replace")
         raise OpError(msg or "%s failed" % what, 409)
     return out
 
@@ -243,7 +255,7 @@ def parse_status_v2(data: bytes) -> Dict[str, object]:
 def _entry(path: bytes, xy: str, sub: bytes) -> Dict[str, object]:
     x, y = xy[0], xy[1]
     # what the change is, as one letter: the worktree side wins when both changed
-    letter = y if y != "." else x
+    letter = "A" if x == "A" else (y if y != "." else x)
     status = {"M": "M", "T": "M", "A": "A", "D": "D", "R": "M", "C": "A", "U": "U"}.get(letter, "M")
     return {"path": _decode(path), "xy": xy, "status": status, "untracked": False, "dir": False,
             "staged": x != ".", "conflict": False, "submodule": sub[:1] == b"S", "added": None, "deleted": None}
@@ -349,8 +361,13 @@ def commit(repo: str, selected: Sequence[str], seen: Sequence[str], message: str
     msg = _message_file(repo, message.replace("\r\n", "\n"))
     try:
         base = ["commit", "--cleanup=whitespace", "-F", msg]
+        removed = [str(f["path"]) for f in chosen if f.get("alsoUntracked")]
         if everything:
             _check(run(repo, ["add", "-A"], timeout_s=120), "git add")
+            # `git rm --cached` files that stay on disk: add -A would track them again
+            for part in _chunks(removed):
+                _check(run(repo, ["rm", "-q", "--cached", "--ignore-unmatch", "--"] + part, timeout_s=120),
+                       "git rm")
             _check(run(repo, base, timeout_s=300), "git commit")
         else:
             if not st["partialAllowed"]:
@@ -359,6 +376,9 @@ def commit(repo: str, selected: Sequence[str], seen: Sequence[str], message: str
             if not _fits(paths):
                 raise OpError("too many files selected for one commit on this system; select all of them, "
                               "or fewer", 400)
+            if removed:
+                raise OpError("%s was removed from git but kept on disk: commit it together with all "
+                              "files" % removed[0], 409)
             new = [f["path"] for f in chosen if f["untracked"]]
             for part in _chunks(new):
                 _check(run(repo, ["add", "--"] + part, timeout_s=120), "git add")
@@ -410,6 +430,8 @@ def stash(repo: str, selected: Sequence[str], seen: Sequence[str], message: str 
     if title:
         args += ["-m", title]
     if not everything:
+        if any(f.get("alsoUntracked") for f in chosen):
+            raise OpError("a file removed from git but kept on disk can only be stashed with all files", 409)
         paths = [f["path"] for f in chosen]
         if not _fits(paths):
             raise OpError("too many files selected to stash at once on this system; select all, or fewer")
@@ -435,8 +457,11 @@ def discard(repo: str, selected: Sequence[str], seen: Sequence[str]) -> Dict[str
     in_head = _in_head(repo, tracked)
     added = [p for p in tracked if p not in in_head]
     restore = [p for p in tracked if p in in_head]
+    _refuse_swapped(repo, restore, st, {str(f["path"]) for f in chosen})
     for part in _chunks(added):
-        _check(run(repo, ["rm", "-q", "--cached", "--ignore-unmatch", "--"] + part, timeout_s=120), "git rm")
+        # -f: a staged new file that was edited again (AM) is still only unstaged here
+        _check(run(repo, ["rm", "-f", "-q", "--cached", "--ignore-unmatch", "--"] + part, timeout_s=120),
+               "git rm")
     for part in _chunks(restore):
         _check(run(repo, ["restore", "--source=HEAD", "--staged", "--worktree", "--"] + part, timeout_s=120),
                "git restore")
@@ -456,6 +481,26 @@ def discard(repo: str, selected: Sequence[str], seen: Sequence[str]) -> Dict[str
     if skipped:
         msg += " (folders left alone: %s)" % ", ".join(str(s) for s in skipped[:3])
     return {"ok": True, "message": msg}
+
+
+def _refuse_swapped(repo: str, paths: Sequence[str], st: Dict[str, object], chosen: Set[str]) -> None:
+    """Restoring a file where a folder now is (or under a path that is now a file)
+    would delete what is there: refuse unless all of that is selected too."""
+    others = [str(f["path"]) for f in st["files"] if str(f["path"]) not in chosen]  # type: ignore[union-attr]
+    for p in paths:
+        full = os.path.join(repo, p)
+        if os.path.isdir(full) and not os.path.islink(full):
+            inside = [o for o in others if o.startswith(p + "/")]
+            if inside:
+                raise OpError("%s is now a folder with other changes (%s): select those too, or leave %s"
+                              % (p, inside[0], p), 409)
+        parts = p.split("/")
+        for k in range(1, len(parts)):
+            anc = "/".join(parts[:k])
+            if os.path.lexists(os.path.join(repo, anc)) and not os.path.isdir(os.path.join(repo, anc)):
+                if anc in others:
+                    raise OpError("%s is now a file (%s): select it too, or leave %s" % (anc, anc, p), 409)
+                break
 
 
 def _in_head(repo: str, paths: Sequence[str]) -> Set[str]:
@@ -622,15 +667,22 @@ def _editor() -> Optional[List[str]]:
         if os.name != "nt":
             return shlex.split(custom)
         # Windows: keep backslashes, drop the quotes around a path with spaces
-        return [t[1:-1] if len(t) > 1 and t[0] == t[-1] == '"' else t for t in shlex.split(custom, posix=False)]
+        cmd = [t[1:-1] if len(t) > 1 and t[0] == t[-1] == '"' else t for t in shlex.split(custom, posix=False)]
+        if cmd:
+            # CreateProcess finds neither code.cmd from "code" nor anything without its extension
+            cmd[0] = _vscode_exe(shutil.which(cmd[0]) or cmd[0])
+        return cmd
     code = shutil.which("code")
-    if code and os.name == "nt" and code.lower().endswith(".cmd"):
-        # VS Code's code.cmd runs through cmd.exe; start Code.exe itself instead
-        exe = os.path.normpath(os.path.join(os.path.dirname(code), "..", "Code.exe"))
-        return [exe] if os.path.isfile(exe) else [code]
-    if code:
-        return [code]
-    return None
+    return [_vscode_exe(code)] if code else None
+
+
+def _vscode_exe(path: str) -> str:
+    """VS Code's code.cmd runs through cmd.exe; start Code.exe itself instead."""
+    if os.name == "nt" and os.path.basename(path).lower() == "code.cmd":
+        exe = os.path.normpath(os.path.join(os.path.dirname(path), "..", "Code.exe"))
+        if os.path.isfile(exe):
+            return exe
+    return path
 
 
 # What may reach a batch file's command line: cmd.exe treats & | < > ^ % ! ( ) " and line breaks specially
@@ -651,9 +703,10 @@ _DOC_EXT = {
 }
 
 
-def _reveal(full: str) -> List[str]:
+def _reveal(full: str):
     if os.name == "nt":
-        return ["explorer.exe", "/select," + full]
+        # one string: explorer parses /select,"path" itself (a Windows path has no quotes)
+        return 'explorer.exe /select,"%s"' % full
     if sys.platform == "darwin":
         return ["open", "-R", full]
     return ["xdg-open", os.path.dirname(full)]
@@ -707,6 +760,7 @@ def open_file(repo: str, path: str, launcher=None) -> Dict[str, object]:
 
 
 def _launch(cmd) -> None:
+    # cmd: an argv list, a ("startfile", path) pair, or a command-line string (Windows only)
     if isinstance(cmd, tuple) and cmd[0] == "startfile":
         os.startfile(cmd[1])  # type: ignore[attr-defined]  # Windows only
         return
@@ -719,7 +773,8 @@ def _launch(cmd) -> None:
         subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          **kwargs)  # type: ignore[arg-type]
     except OSError as exc:
-        raise OpError("could not start %s: %s" % (os.path.basename(cmd[0]), exc.strerror), 500)
+        name = cmd.split(" ", 1)[0] if isinstance(cmd, str) else os.path.basename(cmd[0])
+        raise OpError("could not start %s: %s" % (name, exc.strerror), 500)
 
 
 # ------------------------------------------------------------------ one lock per repository

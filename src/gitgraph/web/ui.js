@@ -520,6 +520,21 @@
     if (!sel.selected.length) { this.alert('Select the files to commit.'); return Promise.resolve(); }
     if (!titleOf(this.msg.value)) { this.alert('Write a commit message first.'); this.msg.focus(); return Promise.resolve(); }
     var body = { selected: sel.selected, seen: sel.seen, message: this.msg.value };
+    var picked = new Set(sel.selected);
+    var conflicted = this.tree.files.filter(function (f) { return f.conflict && picked.has(f.path); });
+    var ask = !conflicted.length ? Promise.resolve(true) : confirmDialog({
+      title: 'Commit ' + plural(conflicted.length, 'file') + ' that had conflicts?',
+      html: '<p>Make sure the conflicts are resolved (no <code>&lt;&lt;&lt;&lt;&lt;&lt;&lt;</code> markers left) in:</p><ul class="dialog-list">' +
+        conflicted.slice(0, 8).map(function (f) { return '<li><bdi>' + esc(f.path) + '</bdi></li>'; }).join('') + '</ul>',
+      ok: 'Commit'
+    });
+    return ask.then(function (yes) {
+      if (!yes) return;
+      return self.doCommit(push, body);
+    });
+  };
+  ChangesPanel.prototype.doCommit = function (push, body) {
+    var self = this;
     return this.run(push ? 'primary' : 'commit', 'commit', body).then(function (res) {
       self.msg.value = '';
       self.d.toast(res.message);

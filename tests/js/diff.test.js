@@ -62,3 +62,9 @@ test('messages instead of a diff', () => {
   assert.match(Diff.render({ text: '' }), /No text changes/);
   assert.match(Diff.render({ error: 'Permission <denied>' }), /Permission &lt;denied&gt;/);
 });
+
+test('the changed part never splits an emoji', () => {
+  const [p, s] = Diff.changedSpan('x \u{1F600} y', 'x \u{1F601} y');
+  assert.strictEqual(p, 2);
+  assert.strictEqual(s, 2);
+});

@@ -396,7 +396,7 @@ def test_join_adds_a_tab_only_with_the_secret(server, fresh_prefs):
     assert post_join(server, "/join/hello", {"nonce": "n"}, origin="http://127.0.0.1:%d" % server.port)[0] == 403
     assert cli.try_join("http://evil.example/open/abc?tab=1") is False
     assert cli.try_join(url) is True
-    assert server.events._pending == ['event: addtab\ndata: {"url": "%s"}\n\n' % url]
+    assert [m for _, m in server.events._pending] == ['event: addtab\ndata: {"url": "%s"}\n\n' % url]
     q = server.events.subscribe(framed=True)  # the first tab connects: it gets the queued tab
     assert q.get_nowait().startswith("event: addtab")
     server.events.unsubscribe(q)
@@ -517,3 +517,46 @@ def test_hidden_pages_pause_the_ref_polling(server):
         assert not w.idle()
     finally:
         server.lifetime.disconnect("pageB")
+
+
+def test_a_joining_server_takes_no_tabs_and_old_tab_requests_expire(server):
+    from gitgraph import browser
+
+    server.app_mode = True
+    server.join_secret = "s3cret"
+    url = "http://127.0.0.1:5555/open/%s?tab=1" % ("z" * 24)
+    server.joining = True  # it is itself waiting to join another window
+    _, hello = post_join(server, "/join/hello", {"nonce": "n"})
+    auth = browser.join_mac("s3cret", "tab", hello["challenge"], url)
+    assert post_join(server, "/join/tab", {"challenge": hello["challenge"], "auth": auth, "url": url})[0] == 403
+    server.joining = False
+    server.events._pending = [(time.monotonic() - 60, "event: addtab\ndata: old\n\n"),
+                              (time.monotonic(), "event: addtab\ndata: new\n\n")]
+    q = server.events.subscribe(framed=True)
+    try:
+        assert q.get_nowait().endswith("new\n\n") and q.empty()
+    finally:
+        server.events.unsubscribe(q)
+
+
+def test_visibility_reports_out_of_order_keep_the_newest(server):
+    w = server.watcher
+    server.lifetime.connect("pageS")
+    try:
+        assert post(server, "api/visibility", {"page": "pageS", "visible": True, "seq": 2})[0] == 204
+        assert post(server, "api/visibility", {"page": "pageS", "visible": False, "seq": 1})[0] == 204
+        assert not w.idle()  # the older "hidden" report lost
+    finally:
+        server.lifetime.disconnect("pageS")
+
+
+def test_goodbye_waits_for_the_last_stream_of_a_page():
+    from gitgraph.server import Lifetime
+
+    life = Lifetime(auto_exit=True)
+    life.connect("p")
+    life.connect("p")
+    life.bye("p")
+    life.disconnect("p")
+    life.disconnect("p")
+    assert life._last_announced is True

@@ -127,7 +127,12 @@
         tab.path = String(m.path || '').slice(0, 2000);
         tab.head = String(m.head || '').slice(0, 300);
         label(tab);
-        if (tab === active) document.title = tab.title + ' · gitgraph';
+        if (tab === active) {
+          document.title = tab.title + ' · gitgraph';
+          applyTheme(m.theme); // the saved theme lives on the tabs' servers, not here
+        } else {
+          post(tab, { gitgraph: 'visible', visible: false }); // it loaded after it was hidden
+        }
         break;
       case 'addtab': {
         var match = OPEN_URL.exec(String(m.url || ''));
