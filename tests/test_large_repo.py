@@ -83,13 +83,13 @@ def test_large_history_every_feature(big_server, big_repo, theme):
         audit("tooltip"), shot("large-%s-2-tooltip" % theme),
         # jump deep into history and open the details panel there
         {"eval": "__gitgraph.select(45000, {center: true, open: true}); 1"},
-        {"until": "!document.getElementById('details').hidden && !/Loading/.test(document.querySelector('.files').textContent)",
+        {"until": "!document.getElementById('details').hidden && document.querySelector('.files').dataset.filesReady",
          "timeout": 60000},
         {"wait": 300},
         {"eval": "__gitgraph.state.first <= 45000 && 45000 <= __gitgraph.state.first + 40", "name": "deepVisible"},
         {"eval": "(function () { var d = __gitgraph.dot(45000), r = document.getElementById('graphbody').getBoundingClientRect();"
                  " return d[0] >= r.left && d[0] <= r.right; })()", "name": "deepDotInView"},
-        {"eval": "document.querySelectorAll('.files li').length", "name": "files"},
+        {"eval": "document.querySelectorAll('.files .trow').length", "name": "files"},
         audit("deep-details"), shot("large-%s-3-deep-details" % theme),
         {"key": "Escape"}, {"wait": 200},
         # keyboard: next commit, first parent

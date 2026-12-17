@@ -1020,11 +1020,13 @@
     return { branchW: branchW, tagWs: g.tags.map(itemWidth) };
   }
   // the least a commit's labels need: its first tag (folding the others) and a narrowed branch pill
-  var BRANCH_TIGHT = 80;
+  var BRANCH_TIGHT = 80, STACK_MIN = 80, STACK_MARGIN = 4, SLACK = 4;
+  // a stacked pill: the name plus its count, at least .pill.stack's min-width, plus its margin
+  function stackWidth(w) { return Math.max(STACK_MIN, w + STACK_W) + STACK_MARGIN; }
   function minLabelWidth(sz, nBranches) {
-    var tag = sz.tagWs.length ? sz.tagWs[0] + (sz.tagWs.length > 1 ? STACK_W : 0) : 0;
+    var tag = sz.tagWs.length ? (sz.tagWs.length > 1 ? stackWidth(sz.tagWs[0]) : sz.tagWs[0]) : 0;
     var br = sz.branchW ? Math.min(sz.branchW, BRANCH_TIGHT + (nBranches > 1 ? STACK_W : 0)) : 0;
-    return tag + br + (tag && br ? PILL_GAP : 0) + LABEL_PAD + 6;
+    return tag + br + (tag && br ? PILL_GAP : 0) + LABEL_PAD + 6 + SLACK;
   }
   function measureLabels() {
     var sizes = new Map(), widest = 0, least = 0;
@@ -1057,13 +1059,14 @@
     if (g.tags.length) {
       // the branch pill can shrink (ellipsis) to make room; tag names cannot
       var branchMin = sz.branchW ? Math.min(sz.branchW, BRANCH_MIN) : 0;
-      var room = avail - (branchMin ? branchMin + PILL_GAP : 0);
-      var used = 0, n = 0;
+      var room = avail - (branchMin ? branchMin + PILL_GAP : 0) - SLACK;
+      // n tags visible: n - 1 plain pills, then the n-th one, stacked unless it is the last tag
+      var used = 0, n = 1;
       for (; n < g.tags.length; n++) {
-        var need = sz.tagWs[n] + (n ? PILL_GAP : 0);
-        var reserve = n < g.tags.length - 1 ? STACK_W : 0;
-        if (n > 0 && used + need + reserve > room) break;
-        used += need;
+        used += sz.tagWs[n - 1] + (n > 1 ? PILL_GAP : 0);
+        var last = n + 1 === g.tags.length;
+        var next = PILL_GAP + (last ? sz.tagWs[n] : stackWidth(sz.tagWs[n]));
+        if (used + next > room) break;
       }
       if (n >= g.tags.length) html += g.tags.map(function (t) { return pillHtml(t, color); }).join('');
       else {
