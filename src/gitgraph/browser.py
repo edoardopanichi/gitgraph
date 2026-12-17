@@ -347,9 +347,12 @@ def app_window_argv(exe: str, url: str) -> List[str]:
 
 
 # ---------------------------------------------------------------- preferences
-# graphW: the graph column width the user dragged (None: automatic)
+# graphW: the graph column width the user dragged (None: automatic); detailsW, changesW:
+# the widths of the commit and changes panels; syncMode: what the Fetch button does
+_PANEL_WIDTHS = (None,) + tuple(range(240, 4001))
 _PREF_VALUES = {"theme": ("light", "dark", None), "diffMode": ("inline", "split"),
-                "graphW": (None,) + tuple(range(40, 4001))}
+                "graphW": (None,) + tuple(range(40, 4001)), "detailsW": _PANEL_WIDTHS,
+                "changesW": _PANEL_WIDTHS, "syncMode": ("fetch", "pull")}
 
 
 def _pref_ok(key: object, value: object) -> bool:

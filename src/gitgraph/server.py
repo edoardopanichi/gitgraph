@@ -38,6 +38,7 @@ STATIC = {
     "tree.js": ("tree.js", "text/javascript; charset=utf-8"),
     "diff.js": ("diff.js", "text/javascript; charset=utf-8"),
     "ui.js": ("ui.js", "text/javascript; charset=utf-8"),
+    "boot.js": ("boot.js", "text/javascript; charset=utf-8"),
 }
 # Pages may be shown inside the window shell of another gitgraph (another port),
 # and the shell embeds them: frames are allowed between loopback origins only.
@@ -849,6 +850,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = gitops.push(srv.repo)
             elif op == "fetch":
                 result = gitops.fetch(srv.repo)
+            elif op == "pull":
+                result = gitops.pull(srv.repo)
             elif op == "stash":
                 result = gitops.stash(srv.repo, sel, seen, str(body.get("message") or ""))  # type: ignore[arg-type]
             elif op == "discard":

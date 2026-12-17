@@ -213,6 +213,55 @@ def test_fetch_records_when(work, tmp_path):
     assert work.git("rev-parse", "origin/side") == other.git("rev-parse", "HEAD")
 
 
+def _other_clone(work, tmp_path):
+    other = _init(tmp_path, "other")
+    other.git("config", "user.name", "B")
+    other.git("config", "user.email", "b@example.com")
+    other.git("remote", "add", "origin", str(work.origin.path))
+    other.git("fetch", "-q", "origin")
+    other.git("checkout", "-q", "-b", "main", "origin/main")
+    return other
+
+
+def test_pull_fast_forward_merge_and_up_to_date(work, tmp_path):
+    other = _other_clone(work, tmp_path)
+    other.commit("upstream work", {"up.txt": "up\n"})
+    other.git("push", "-q", "origin", "main")
+    res = gitops.pull(str(work.path))
+    assert res["message"] == "Pulled into main" and res["fetchedAt"] > 0
+    assert work.git("rev-parse", "HEAD") == other.git("rev-parse", "HEAD")
+    assert gitops.pull(str(work.path))["message"] == "main is already up to date"
+    # diverged: a merge commit with git's own message, no editor
+    other.commit("more upstream", {"up2.txt": "u\n"})
+    other.git("push", "-q", "origin", "main")
+    work.git("config", "pull.rebase", "false")
+    work.commit("local", {"local.txt": "l\n"})
+    res = gitops.pull(str(work.path))
+    assert res["message"] == "Pulled into main"
+    assert work.git("log", "-1", "--format=%P").count(" ") == 1
+    assert work.git("log", "-1", "--format=%s").startswith("Merge branch")
+
+
+def test_pull_refusals(work, tmp_path):
+    work.git("checkout", "-q", "-b", "lonely")
+    with pytest.raises(gitops.OpError, match="no upstream"):
+        gitops.pull(str(work.path))
+    work.git("checkout", "-q", "--detach")
+    with pytest.raises(gitops.OpError, match="detached"):
+        gitops.pull(str(work.path))
+    # a conflict: git's reason is shown and the merge is left for the user
+    work.git("checkout", "-q", "main")
+    other = _other_clone(work, tmp_path)
+    other.commit("theirs", {"a.txt": "theirs\n"})
+    other.git("push", "-q", "origin", "main")
+    work.git("config", "pull.rebase", "false")
+    work.commit("ours", {"a.txt": "ours\n"})
+    with pytest.raises(gitops.OpError, match="(?i)conflict"):
+        gitops.pull(str(work.path))
+    with pytest.raises(gitops.OpError, match="merge is in progress|in progress"):
+        gitops.pull(str(work.path))
+
+
 # ------------------------------------------------------------------ stash / discard
 def test_stash_selected_files(work):
     write(work, "a.txt", "stash me\n")

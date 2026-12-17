@@ -19,6 +19,7 @@
   var SHOT = params.get('shot') === '1';
   var UI = window.GitGraphUI;
   var ICON_UI = UI.ICON;
+  var BOOT = window.GitGraphBoot || { logUrl: function () { throw new Error('boot.js missing'); } };
 
   var PALETTE = {
     light: ['#e5484d', '#12a594', '#d6409f', '#3e63dd', '#f76b15', '#8e4ec6', '#30a46c', '#0090ff', '#c2881b', '#ab4aba'],
@@ -41,6 +42,7 @@
   var details = $('details');
   var mainEl = $('main');
   var detailsBody = $('details-body');
+  var coSlot = details.querySelector('.co-slot');
   var searchInput = $('search');
   var searchCount = $('search-count');
   var scopeSel = $('scope');
@@ -206,8 +208,9 @@
     toast.t = setTimeout(function () { toastEl.hidden = true; }, ms || 1800);
   }
 
+  // url may also be a request boot.js already started
   function fetchJSON(url, init) {
-    return fetch(url, init).then(function (r) {
+    return (typeof url === 'string' ? fetch(url, init) : url).then(function (r) {
       if (r.status === 204) return null;
       return r.json().then(function (body) {
         if (!r.ok) {
@@ -279,7 +282,7 @@
   }
   // Settings live on the server (one file for every gitgraph window and tab:
   // each tab is its own origin, so localStorage is not shared and not kept).
-  var prefs = { theme: null, diffMode: 'inline', graphW: null };
+  var prefs = { theme: null, diffMode: 'inline', graphW: null, detailsW: null, changesW: null, syncMode: 'fetch' };
   var mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
   function systemTheme() { return mq && mq.matches ? 'dark' : 'light'; }
   var forcedTheme = params.get('theme'); // --screenshot --theme
@@ -289,6 +292,11 @@
     prefs.theme = p.theme === 'light' || p.theme === 'dark' ? p.theme : null;
     if (p.diffMode === 'inline' || p.diffMode === 'split') prefs.diffMode = p.diffMode;
     prefs.graphW = p.graphW > 0 ? p.graphW : null;
+    ['detailsW', 'changesW'].forEach(function (k) {
+      if (panelDrag !== k) { prefs[k] = p[k] > 0 ? p[k] : null; applyPanelWidth(k); }
+    });
+    prefs.syncMode = p.syncMode === 'pull' ? 'pull' : 'fetch';
+    syncFetchButton();
     applyTheme(forcedTheme || prefs.theme || systemTheme());
     storageSet('gitgraph.theme', S.theme); // avoids a flash of the wrong theme on reload
     if (!dragging) S.userGraphW = prefs.graphW;
@@ -325,19 +333,7 @@
   }
   var D = newData();
 
-  function logUrl() {
-    var o = S.opts;
-    var p = ['order=' + o.order];
-    if (o.scope.indexOf('ref:') === 0) {
-      p.push('scope=refs', 'ref=' + encodeURIComponent(o.scope.slice(4)));
-    } else {
-      p.push('scope=' + o.scope);
-    }
-    p.push('remotes=' + (o.remotes ? 1 : 0), 'tags=' + (o.tags ? 1 : 0));
-    if (S.meta && S.meta.defaults.maxCount) p.push('max=' + S.meta.defaults.maxCount);
-    if (gen === 1 && S.meta) p.push('initial=' + S.meta.signature);
-    return 'api/log?' + p.join('&');
-  }
+  function logUrl() { return BOOT.logUrl(S.opts, S.meta, gen === 1); }
 
   // Decode only the individual fields. Slicing a decoded chunk can pin
   // tens of kilobytes for one string, often as UTF-16 for a single accent.
@@ -464,7 +460,18 @@
     pumpFn = null;
     schedule();
 
-    fetch(logUrl(), controller ? { signal: controller.signal } : {}).then(function (res) {
+    var url = logUrl(), started;
+    if (myGen === 1 && BOOT.log && BOOT.logUrlStarted === url) { // boot.js asked for it already
+      started = BOOT.log;
+      controller = BOOT.logController;
+    } else {
+      if (myGen === 1) { // not (yet) asked for, or for other options: boot.js must not ask now
+        BOOT.cancelled = true;
+        if (BOOT.logController) BOOT.logController.abort();
+      }
+      started = fetch(url, controller ? { signal: controller.signal } : {});
+    }
+    started.then(function (res) {
       if (!res.ok) return res.json().then(function (b) { throw new Error(b.error || ('HTTP ' + res.status)); });
       var reader = res.body.getReader();
       var people = new Map(), tail = new Uint8Array(512), tailLength = 0;
@@ -1406,10 +1413,10 @@
   function checkoutButton(sha) {
     var b = branchAt(sha);
     var head = S.meta && S.meta.head;
-    if (b && isCurrent(b)) return '<span class="co-cur" title="' + esc(b.name) + ' is checked out">' + ICON_UI.checkout + 'checked out</span>';
-    if (!b && head && !head.ref && head.sha === sha) return '<span class="co-cur" title="HEAD is detached at this commit">' + ICON_UI.checkout + 'checked out</span>';
+    if (b && isCurrent(b)) return '<span class="co-cur" title="' + esc(b.name) + ' is checked out">' + ICON_UI.checkout + 'Checked out</span>';
+    if (!b && head && !head.ref && head.sha === sha) return '<span class="co-cur" title="HEAD is detached at this commit">' + ICON_UI.checkout + 'Checked out</span>';
     var title = b ? 'Checkout ' + b.name : 'Checkout this commit (detached HEAD)';
-    return '<button type="button" class="copy icon-copy" data-co="' + esc(sha) + '" title="' + esc(title) + '" aria-label="' + esc(title) + '">' + ICON_UI.checkout + '</button>';
+    return '<button type="button" class="btn small co-btn" data-co="' + esc(sha) + '" title="' + esc(title) + '" aria-label="' + esc(title) + '">' + ICON_UI.checkout + 'Checkout</button>';
   }
 
   var diffCache = new Map(); // a commit's diffs never change
@@ -1441,14 +1448,14 @@
     if (changes && changes.isOpen()) changes.close();
     details.hidden = false;
     details.dataset.sha = sha;
+    coSlot.innerHTML = checkoutButton(sha);
     var color = S.palette[D.layout.color[r] % S.palette.length];
     detailsBody.innerHTML =
       '<h2>' + esc(D.subj[r]) + '</h2>' +
       '<div class="refs-line">' + refPills(sha, color) + '</div>' +
       '<pre class="message muted">Loading…</pre>' +
       '<dl class="meta">' +
-      '<dt>Commit</dt><dd><div class="shabox">' + esc(sha) + ' <button type="button" class="copy" data-copy="' + esc(sha) + '">Copy</button>' +
-      '<span class="co-slot">' + checkoutButton(sha) + '</span></div></dd>' +
+      '<dt>Commit</dt><dd><div class="shabox">' + esc(sha) + ' <button type="button" class="copy" data-copy="' + esc(sha) + '">Copy</button></div></dd>' +
       '<dt>Author</dt><dd>' + personHtml(D.author[r], D.email[r], D.at[r], D.shas[r]) + '</dd>' +
       '<dt class="committer-row" hidden>Committer</dt><dd class="committer-row" hidden></dd>' +
       '<dt>Parents</dt><dd>' + shaLinks(D.parents[r]) + '</dd>' +
@@ -1484,8 +1491,7 @@
     var color = S.palette[D.layout.color[r] % S.palette.length];
     var refsLine = detailsBody.querySelector('.refs-line');
     if (refsLine) refsLine.innerHTML = refPills(sha, color);
-    var slot = detailsBody.querySelector('.co-slot');
-    if (slot) slot.innerHTML = checkoutButton(sha);
+    coSlot.innerHTML = checkoutButton(sha);
     var kids = detailsBody.querySelector('.children');
     if (kids) kids.innerHTML = shaLinks(childrenOf(r).map(function (i) { return D.shas[i]; }));
   }
@@ -1543,7 +1549,7 @@
     schedule();
   }
 
-  detailsBody.addEventListener('click', function (e) {
+  details.addEventListener('click', function (e) {
     var t = e.target.closest('[data-goto],[data-copy],[data-co],[data-tree],.refs-line .pill[data-ref]');
     if (!t) return;
     if (t.dataset.goto) selectSha(t.dataset.goto);
@@ -2107,7 +2113,7 @@
   }
 
   // ------------------------------------------------ fetch, commit, push
-  var fetchBtn = $('fetch'), fetchAge = $('fetch-age');
+  var fetchBtn = $('fetch'), fetchAge = $('fetch-age'), syncEl = $('sync'), fetchMenuBtn = $('fetch-menu');
   var changesBtn = $('changes'), changesCount = $('changes-count');
   var changesEl = $('changes-panel');
   var fetchedAt = null;
@@ -2118,12 +2124,21 @@
     var s = Date.now() / 1000 - t;
     return s < 60 ? 'just now' : relTime(t);
   }
+  var SYNC_TITLE = {
+    fetch: 'Download new commits from every remote (git fetch --all)',
+    pull: 'Download the upstream branch and bring it into the current branch (git pull)',
+  };
   function syncFetchAge() {
     fetchAge.textContent = ageText(fetchedAt);
-    fetchBtn.title = 'Download new commits from every remote (git fetch --all)\nLast fetched: ' +
-      (fetchedAt ? absTime(fetchedAt) : 'never');
+    fetchBtn.title = SYNC_TITLE[prefs.syncMode] + '\nLast fetched: ' + (fetchedAt ? absTime(fetchedAt) : 'never');
   }
-  setInterval(function () { if (!fetchBtn.hidden) syncFetchAge(); }, 30000);
+  // the button does what was last chosen in its menu
+  function syncFetchButton() {
+    $('fetch-icon').innerHTML = prefs.syncMode === 'pull' ? ICON_UI.pull : ICON_UI.fetch;
+    $('fetch-text').textContent = prefs.syncMode === 'pull' ? 'Pull' : 'Fetch';
+    syncFetchAge();
+  }
+  setInterval(function () { if (!syncEl.hidden) syncFetchAge(); }, 30000);
 
   var changes = new UI.ChangesPanel({
     el: changesEl,
@@ -2138,7 +2153,7 @@
     onClose: function () { closeChanges(); },
     onCount: function (n, st, err) {
       if (err) { // e.g. a bare repository: there is nothing to commit
-        if (err.status === 400) { changesBtn.hidden = true; fetchBtn.hidden = true; }
+        if (err.status === 400) { changesBtn.hidden = true; syncEl.hidden = true; }
         return;
       }
       changesBtn.hidden = false;
@@ -2147,7 +2162,7 @@
       changesBtn.title = n ? plural(n, 'changed file') + ': commit, push, stash or discard them' :
         (st.branch.ahead ? plural(st.branch.ahead, 'commit') + ' to push' : 'Nothing to commit');
       changesBtn.classList.toggle('quiet', !n && !st.branch.ahead && !!st.branch.upstream);
-      fetchBtn.hidden = !st.remotes.length;
+      syncEl.hidden = !st.remotes.length;
       fetchedAt = st.fetchedAt;
       syncFetchAge();
     },
@@ -2168,27 +2183,107 @@
   }
   changesBtn.addEventListener('click', function () { if (changes.isOpen()) closeChanges(); else openChanges(); });
 
+  // ------------------------------------------- panel width and full width
+  // Both side panels can be dragged wider or narrower (kept in the settings) and
+  // widened over the whole window (for this page only: a quick look at a long diff).
+  var PANEL_MIN = 280;
+  var panelOf = { detailsW: details, changesW: changesEl };
+  var panelDrag = null; // the setting being dragged
+  function applyPanelWidth(key) {
+    var w = prefs[key];
+    panelOf[key].style.flexBasis = w ? w + 'px' : '';
+  }
+  function setWide(panel, on) {
+    panel.classList.toggle('wide', on);
+    var b = panel.querySelector('[data-wide]');
+    b.innerHTML = on ? ICON_UI.restore : ICON_UI.fullscreen;
+    b.title = on ? 'Back to the side' : 'Full width';
+    b.setAttribute('aria-label', b.title);
+    b.setAttribute('aria-pressed', String(on));
+    schedule();
+  }
+  Object.keys(panelOf).forEach(function (key) {
+    var panel = panelOf[key];
+    var grip = document.createElement('div');
+    grip.className = 'panel-grip';
+    grip.title = 'Drag to resize; double-click for the default width';
+    panel.insertBefore(grip, panel.firstChild);
+    setWide(panel, false);
+    panel.querySelector('[data-wide]').addEventListener('click', function () { setWide(panel, !panel.classList.contains('wide')); });
+    grip.addEventListener('pointerdown', function (e) {
+      panelDrag = key;
+      grip.classList.add('dragging');
+      grip.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    });
+    grip.addEventListener('pointermove', function (e) {
+      if (panelDrag !== key) return;
+      var right = mainEl.getBoundingClientRect().right;
+      prefs[key] = Math.round(Math.max(PANEL_MIN, Math.min(mainEl.clientWidth - 160, right - e.clientX)));
+      applyPanelWidth(key);
+      schedule();
+    });
+    function end() {
+      if (panelDrag !== key) return;
+      panelDrag = null;
+      grip.classList.remove('dragging');
+      var u = {}; u[key] = prefs[key]; savePrefs(u);
+    }
+    grip.addEventListener('pointerup', end);
+    grip.addEventListener('pointercancel', end);
+    grip.addEventListener('dblclick', function () {
+      prefs[key] = null;
+      applyPanelWidth(key);
+      var u = {}; u[key] = null; savePrefs(u);
+      schedule();
+    });
+  });
+
   var fetching = false;
-  function doFetch() {
-    if (fetching || fetchBtn.hidden) return;
+  function doFetch(mode) {
+    mode = mode === 'pull' || mode === 'fetch' ? mode : prefs.syncMode;
+    if (fetching || syncEl.hidden) return;
     fetching = true;
     fetchBtn.classList.add('busy');
-    fetchBtn.disabled = true;
-    gitOp('fetch').then(function (res) {
+    fetchBtn.disabled = fetchMenuBtn.disabled = true;
+    gitOp(mode).then(function (res) {
       fetchedAt = res.fetchedAt || Date.now() / 1000;
       syncFetchAge();
-      toast('Fetched from ' + plural((changes.st && changes.st.remotes.length) || 1, 'remote'));
+      toast(mode === 'pull' ? res.message : 'Fetched from ' + plural((changes.st && changes.st.remotes.length) || 1, 'remote'));
       reloadAll(true);
       refreshStatus();
     }, function (err) {
-      UI.alert('Fetch failed', err.message);
+      UI.alert(mode === 'pull' ? 'Pull failed' : 'Fetch failed', err.message);
+      if (mode === 'pull') refreshStatus(); // a pull may stop half-way (conflicts)
     }).then(function () {
       fetching = false;
       fetchBtn.classList.remove('busy');
-      fetchBtn.disabled = false;
+      fetchBtn.disabled = fetchMenuBtn.disabled = false;
     });
   }
-  fetchBtn.addEventListener('click', doFetch);
+  fetchBtn.addEventListener('click', function () { doFetch(); });
+  fetchMenuBtn.addEventListener('click', function () {
+    if (UI.popoverOpen() && UI.popoverOpen().anchor === fetchMenuBtn) { UI.closePopover(); return; }
+    var br = changes.st && changes.st.branch;
+    var into = br && br.head ? 'into <b>' + esc(br.head) + '</b>' : 'into the current branch';
+    var pop = UI.popover(fetchMenuBtn,
+      '<div class="it" data-mode="fetch" role="menuitemradio" aria-checked="' + (prefs.syncMode === 'fetch') + '">' + ICON_UI.fetch +
+      '<span>Fetch<small>Download new commits from every remote</small></span></div>' +
+      '<div class="it" data-mode="pull" role="menuitemradio" aria-checked="' + (prefs.syncMode === 'pull') + '">' + ICON_UI.pull +
+      '<span>Pull<small>Fetch the upstream and bring it ' + into + '</small></span></div>',
+      { cls: 'menu sync-pop' });
+    pop.el.addEventListener('click', function (e) {
+      var it = e.target.closest('[data-mode]');
+      if (!it) return;
+      UI.closePopover();
+      if (prefs.syncMode !== it.dataset.mode) {
+        savePrefs({ syncMode: it.dataset.mode });
+        syncFetchButton();
+      }
+      doFetch(it.dataset.mode);
+    });
+  });
+  syncFetchButton();
   // the working tree has no change events: look when the user comes back
   window.addEventListener('focus', function () { refreshStatus(); });
   document.addEventListener('visibilitychange', function () {
@@ -2292,8 +2387,8 @@
   }
 
   // ---------------------------------------------------------------- boot
-  var prefsReady = fetchJSON('api/prefs').then(applyPrefs, function () { /* defaults */ });
-  fetchJSON('api/meta').then(function (meta) {
+  var prefsReady = fetchJSON(BOOT.prefs || 'api/prefs').then(applyPrefs, function () { /* defaults */ });
+  fetchJSON(BOOT.meta || 'api/meta').then(function (meta) {
     var d = meta.defaults;
     S.opts = { order: d.order, scope: d.scope, remotes: d.remotes, tags: d.tags };
     applyMeta(meta);

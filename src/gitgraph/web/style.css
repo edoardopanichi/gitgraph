@@ -236,18 +236,30 @@ mark { background: color-mix(in srgb, #facc15 55%, transparent); color: inherit;
 
 /* ---------- details panel ---------- */
 .details {
-  flex: 0 0 clamp(320px, 38vw, 520px); max-width: 50vw; border-left: 1px solid var(--border); background: var(--panel);
-  display: flex; flex-direction: column; min-height: 0;
+  flex: 0 0 clamp(320px, 38vw, 520px); max-width: calc(100% - 160px); border-left: 1px solid var(--border); background: var(--panel);
+  display: flex; flex-direction: column; min-height: 0; position: relative;
   min-width: 0; /* long file names must not widen the panel (it would move the graph) */
 }
 .details.changes { flex-basis: clamp(380px, 40vw, 600px); }
 .details[hidden] { display: none; }
+/* full width: the panel takes the place of the graph */
+.details.wide { flex: 1 1 auto !important; max-width: none; border-left: 0; }
+#main:has(> .details.wide:not([hidden])) > .viewport { display: none; }
+/* the left edge drags the panel wider or narrower */
+.panel-grip { position: absolute; top: 0; bottom: 0; left: -4px; width: 8px; cursor: col-resize; z-index: 5; touch-action: none; }
+.panel-grip:hover, .panel-grip.dragging { background: linear-gradient(to right, transparent 3px, var(--accent) 3px, var(--accent) 5px, transparent 5px); }
+.details.wide .panel-grip { display: none; }
+.details-head .co-slot { display: inline-flex; margin-right: 2px; }
+.btn.small { height: 26px; padding: 0 9px; gap: 5px; font-size: 12px; border-radius: 7px; }
+.btn.small svg { width: 14px; height: 14px; }
 /* narrow windows: the panel slides over the list instead of squeezing it */
 @media (max-width: 900px) {
   .details { position: absolute; top: 0; right: 0; bottom: 0; z-index: 20; flex: none;
              width: min(420px, 92vw); max-width: none; box-shadow: var(--shadow); }
+  .details.wide { width: 100%; }
+  .panel-grip { display: none; }
 }
-.details-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 10px 6px 18px; }
+.details-head { display: flex; align-items: center; gap: 4px; padding: 10px 10px 6px 18px; }
 .details-title { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--fg-muted); }
 .details-body { overflow: auto; padding: 0 18px 24px; min-height: 0; }
 .details h2 { font-size: 16px; line-height: 1.35; margin: 2px 0 10px; font-weight: 650; overflow-wrap: anywhere; }
@@ -329,6 +341,14 @@ kbd { font: 11px var(--mono); padding: 1px 5px; border: 1px solid var(--border-s
 .btn:hover:not(:disabled) { border-color: var(--accent); }
 .btn:disabled { opacity: .5; cursor: default; }
 .btn svg { width: 15px; height: 15px; flex: none; }
+.split { display: inline-flex; }
+.split[hidden] { display: none; }
+.split .split-main { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.split .split-arrow { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: -1px; padding: 0 6px; }
+.split .split-arrow svg { width: 13px; height: 13px; }
+.split .btn:hover:not(:disabled) { position: relative; z-index: 1; }
+.btn-ico { display: inline-flex; }
+.pop.menu .it small { display: block; color: var(--fg-muted); font-size: 11.5px; }
 .btn.pri { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
 .btn.pri:hover:not(:disabled) { filter: brightness(1.07); }
 .btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
@@ -368,7 +388,7 @@ kbd { font: 11px var(--mono); padding: 1px 5px; border: 1px solid var(--border-s
 }
 .pop .it { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 6px; cursor: pointer; min-height: 28px; }
 .pop .it:hover, .pop .it.active { background: var(--bg-hover); }
-.pop .it.selected { background: var(--bg-select); }
+.pop .it.selected, .pop .it[aria-checked="true"] { background: var(--bg-select); }
 .pop .it[aria-disabled] { cursor: default; color: var(--fg-muted); background: none; }
 .pop .it > svg { color: var(--fg-soft); flex: none; }
 .pop .it b { font-weight: 650; overflow-wrap: anywhere; }
@@ -489,12 +509,9 @@ table.diff tr.dn td { color: var(--fg-muted); font-style: italic; }
 .ch-actions { display: flex; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
 .ch-actions .btn { height: 28px; padding: 0 9px; }
 .ch-actions .btn[hidden] { display: none; }
-.co-slot { display: inline-flex; }
-.icon-copy { display: inline-flex; align-items: center; padding: 1px 5px; }
-.icon-copy svg { width: 13px; height: 13px; }
-.co-cur { display: inline-flex; align-items: center; gap: 4px; font: 11px var(--sans); color: var(--fg-muted); white-space: nowrap; }
+.co-cur { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--fg-muted); white-space: nowrap; padding: 0 6px; }
 .shabox { flex-wrap: wrap; row-gap: 4px; }
-.co-cur svg { width: 12px; height: 12px; }
+.co-cur svg { width: 14px; height: 14px; }
 
 /* ---------- window shell: one tab per repository ---------- */
 body.shell { background: var(--bg-soft); }
