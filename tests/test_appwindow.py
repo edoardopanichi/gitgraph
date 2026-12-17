@@ -140,16 +140,19 @@ def test_keep_warm_is_off_in_tests_and_when_a_reaper_runs(tmp_path, monkeypatch)
     monkeypatch.setenv("GITGRAPH_CACHE_DIR", str(tmp_path))
     started = []
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: started.append(a[0]))
-    assert appwindow.keep_browser_warm("chrome") is False  # GITGRAPH_KEEP_BROWSER=0 (conftest)
+    assert appwindow.keep_browser_warm() is False  # GITGRAPH_KEEP_BROWSER=0 (conftest)
+    assert appwindow.browser_flags() == []
     monkeypatch.setenv("GITGRAPH_KEEP_BROWSER", "1")
     monkeypatch.setattr(sys, "platform", "linux")
+    assert appwindow.browser_flags() == ["--keep-alive-for-test"]
+    from gitgraph import browser
+    assert "--keep-alive-for-test" in browser.app_window_argv("chrome", "http://x/")
     with open(os.path.join(str(tmp_path), "reaper.pid"), "w") as fh:
-        fh.write(str(os.getpid()))  # a live reaper: the browser is still asked, no second reaper
-    assert appwindow.keep_browser_warm("chrome") is True
-    assert started == [["chrome", "--user-data-dir=" + appwindow.profile_dir(), "--no-startup-window"]]
+        fh.write(str(os.getpid()))  # a live reaper: no second one
+    assert appwindow.keep_browser_warm() is False and not started
     os.remove(os.path.join(str(tmp_path), "reaper.pid"))
-    assert appwindow.keep_browser_warm("chrome") is True
-    assert started[2][0] == sys.executable and started[2][-1] == "60.0"
+    assert appwindow.keep_browser_warm() is True
+    assert started[0][0] == sys.executable and started[0][-1] == "60.0"
 
 
 def test_browser_pids_finds_the_main_process(tmp_path):
@@ -166,3 +169,39 @@ def test_browser_pids_finds_the_main_process(tmp_path):
     finally:
         main.kill()
         helper.kill()
+
+
+def test_hand_over_needs_a_running_browser(tmp_path):
+    argv = ["chromium", "--app=http://x/"]
+    assert appwindow.hand_over(argv, str(tmp_path / "profile"), str(tmp_path)) is False
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Chromium's singleton socket is used on Linux")
+def test_hand_over_speaks_the_singleton_socket(tmp_path):
+    import socket
+    import threading
+
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    got = []
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(str(profile / "SingletonSocket"))
+        server.listen(1)
+
+        def answer():
+            conn, _ = server.accept()
+            with conn:
+                data = b""
+                while True:
+                    part = conn.recv(4096)
+                    if not part:
+                        break
+                    data += part
+                got.append(data)
+                conn.sendall(b"ACK")
+
+        thread = threading.Thread(target=answer)
+        thread.start()
+        assert appwindow.hand_over(["chromium", "--app=http://x/"], str(profile), "/work")
+        thread.join(5)
+    assert got == [b"START\0/work\0chromium\0--app=http://x/"]

@@ -7,9 +7,11 @@ tagged `vX.Y.Z` on `main`.
 
 - **Faster start**: on Windows and Linux the app window's browser stays running without
   windows for 20 minutes after the last gitgraph ends (`GITGRAPH_KEEP_BROWSER`), so opening
-  gitgraph again skips the browser's cold start; the page asks for its data while it is still
-  loading, and Python loads the server while git looks for the repository (see TESTING.md for
-  the numbers on each OS).
+  gitgraph again skips the browser's cold start, and the new window is handed straight to it
+  (no second browser start); the page asks for its data while it is still loading, the server
+  runs its first git calls side by side, and Python loads the server while git looks for the
+  repository. On Linux the first frames no longer wait ~3 s for vsync. See TESTING.md for the
+  numbers on each OS.
 - **Pull**: the Fetch button has a menu that turns it into a Pull button (`git pull` into the
   current branch, as your git settings say); the choice is remembered.
 - The commit details and the commit panel can be dragged wider or narrower (remembered) and

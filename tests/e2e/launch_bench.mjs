@@ -160,8 +160,13 @@ else {
 if (WARM) {
   const ver = await json(`http://127.0.0.1:${PORT}/json/version`);
   if (ver) { const b = cdp(ver.webSocketDebuggerUrl); await b.ready; b.send('Browser.close'); await sleep(500); b.close(); }
-  try { // gitgraph's reaper would otherwise wait out GITGRAPH_KEEP_BROWSER for nothing
-    process.kill(+fs.readFileSync(path.join(cache, 'reaper.pid'), 'utf8'));
-  } catch { /* none */ }
 }
-fs.rmSync(work, { recursive: true, force: true });
+try { // gitgraph's reaper would otherwise wait out GITGRAPH_KEEP_BROWSER for nothing
+  process.kill(+fs.readFileSync(path.join(cache, 'reaper.pid'), 'utf8'));
+  await sleep(500);
+} catch { /* none */ }
+try {
+  fs.rmSync(work, { recursive: true, force: true });
+} catch (e) {
+  console.error('could not remove ' + work + ': ' + e.code);
+}

@@ -182,6 +182,15 @@ def test_app_window_argv():
             "--disable-default-apps"}.issubset(argv)
     assert "--app=http://127.0.0.1:1/t/" in argv
     assert any(a.startswith("--user-data-dir=") and "gitgraph" in a for a in argv)
+    assert ("--disable-gpu-vsync" in argv) == sys.platform.startswith("linux")
+
+
+def test_app_window_argv_with_the_warm_browser(monkeypatch):
+    monkeypatch.setenv("GITGRAPH_KEEP_BROWSER", "20")
+    monkeypatch.setattr(sys, "platform", "win32")
+    argv = browser.app_window_argv("chrome", "http://127.0.0.1:1/t/")
+    # --disable-extensions would make the browser quit with its last window anyway
+    assert "--keep-alive-for-test" in argv and "--disable-extensions" not in argv
 
 
 def test_find_chromium_override(monkeypatch, tmp_path):
@@ -373,3 +382,31 @@ def test_modules_in_the_current_folder_are_never_imported(repo, tmp_path):
     boot = subprocess.run([sys.executable, "-c", cli._CHILD_BOOT, "--version"], cwd=str(repo.path),
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
     assert b"REPO CODE RAN" not in boot.stdout and boot.returncode == 0
+
+
+def test_open_ui_hands_the_window_to_a_running_browser(monkeypatch, tmp_path):
+    marker = tmp_path / "started"
+    program = make_program(tmp_path, "browser", "import pathlib, sys\npathlib.Path(%r).write_text('x')\n" % str(marker))
+    monkeypatch.setenv("GITGRAPH_BROWSER", str(program))
+    monkeypatch.setattr(browser, "HAND_OVER_WAIT_S", 0.3)
+    sent = []
+    from gitgraph import appwindow
+    monkeypatch.setattr(appwindow, "hand_over", lambda argv, profile, cwd: sent.append(argv) or True)
+
+    # the page connects: the browser executable is never started
+    kind, _ = browser.open_ui("http://x/", "app", app_url="file:///launch.html", connected=lambda: True)
+    assert kind == "app" and "--app=file:///launch.html" in sent[0]
+    time.sleep(0.6)
+    assert not marker.exists()
+
+    # no page connects in time: the browser is started the usual way
+    browser.open_ui("http://x/", "app", connected=lambda: False)
+    deadline = time.time() + 5
+    while not marker.exists() and time.time() < deadline:
+        time.sleep(0.05)
+    assert marker.exists()
+
+    # callers that cannot tell whether the page connected never hand over
+    sent.clear()
+    browser.open_ui("http://x/", "app")
+    assert sent == []

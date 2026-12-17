@@ -232,6 +232,10 @@ def test_signature_notices_unshallow(repo, make_repo):
     before = gitdata.repo_signature(str(clone.path))
     clone.git("fetch", "-q", "--unshallow", str(repo.path), "main")
     assert gitdata.repo_signature(str(clone.path)) != before  # same refs, more history
+    # the shallow file's path may come from a function (asked while git lists the refs)
+    path = gitdata.shallow_file(str(clone.path))
+    assert gitdata.repo_signature(str(clone.path), lambda: path) == gitdata.repo_signature(str(clone.path), path)
+    assert gitdata.repo_signature(str(clone.path), lambda: None) == gitdata.repo_signature(str(clone.path))
 
 
 def test_commit_files_without_file_contents(repo):

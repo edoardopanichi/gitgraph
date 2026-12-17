@@ -354,14 +354,15 @@ def serve(args: argparse.Namespace, repo: str) -> int:
                     opened.set()
                     appwindow.raise_window(_repo_title(repo))
                     return
-                kind, how = open_ui(server.launch_url, mode, on_fallback=fallback_to_tab, app_url=app_url)
+                kind, how = open_ui(server.launch_url, mode, on_fallback=fallback_to_tab, app_url=app_url,
+                                    connected=lambda: server.lifetime.ever_connected)
                 if kind != "app":
                     as_tab()  # the browser got server.launch_url: keep that link valid
                 launched["how"] = how
                 opened.set()
                 if kind == "app" and app_exe and lease:
                     time.sleep(3.0)  # after the window is up: nothing competes with the first paint
-                    appwindow.keep_browser_warm(app_exe)
+                    appwindow.keep_browser_warm()
             finally:
                 opened.set()
 
@@ -388,8 +389,9 @@ def serve(args: argparse.Namespace, repo: str) -> int:
         pass
     finally:
         if lease:
-            from .appwindow import drop_lease
+            from .appwindow import drop_lease, keep_browser_warm
             drop_lease(lease)
+            keep_browser_warm()  # the browser stays up without windows: someone must quit it later
     return 0
 
 

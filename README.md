@@ -322,10 +322,15 @@ flowchart LR
   executables or scripts.
 - `src/gitgraph/gitops.py`: working-tree status, commit, push, fetch, pull, stash, discard,
   checkout, diffs and "open file"; one git write at a time per repository.
-- `src/gitgraph/appwindow.py`: keeps the app browser warm between launches (a second start with
-  `--no-startup-window` asks the running browser to stay up without windows; a small reaper
+- `src/gitgraph/appwindow.py`: keeps the app browser warm between launches (it is started with
+  `--keep-alive-for-test`, which keeps it running without windows; a small reaper
   process quits it once no gitgraph has run for `GITGRAPH_KEEP_BROWSER` minutes, counting the
   lease files of running gitgraphs), and brings the window to the front when a tab joins it.
+  A new window goes straight to the running browser, with the same message a second browser
+  start would send (`WM_COPYDATA` to its `Chrome_MessageWindow` on Windows, its profile's
+  `SingletonSocket` on Linux); that skips loading the browser executable again (~0.5 s on
+  Windows). It is not a public interface, so gitgraph still starts the browser the usual way
+  when the page does not connect within 10 s.
 - `src/gitgraph/web/boot.js`: loaded first, it asks for the settings, the metadata and the
   default history while the rest of the page is still loading.
 - Window tabs: the app window loads `shell.html`, which holds one frame per repository. Each

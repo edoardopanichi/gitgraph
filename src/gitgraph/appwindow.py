@@ -7,12 +7,14 @@
 
 A cold Chromium start is most of a gitgraph launch (about 0.7 s of 1.1 s). On
 Windows and Linux the browser quits with its last window, so the next launch
-pays for it again. To avoid that, gitgraph asks the running browser to stay up
-without windows (a second start with ``--no-startup-window``, which Chromium
-hands to the running instance), and a small "reaper" process quits it once no
-gitgraph has been running for ``GITGRAPH_KEEP_BROWSER`` minutes (default 20;
-0 turns this off). On macOS Chromium already stays running without windows, as
-Mac apps do, so nothing is needed there.
+pays for it again. To avoid that, the app browser is started with
+``--keep-alive-for-test``, which keeps it running without windows when the user
+closes the last one (asking a running browser to stay up with a second
+``--no-startup-window`` start does not survive a window closed by the user on
+Windows, and ``--disable-extensions`` would undo it), and a small "reaper" process quits it once no gitgraph has been running
+for ``GITGRAPH_KEEP_BROWSER`` minutes (default 20; 0 turns this off). On macOS
+Chromium already stays running without windows, as Mac apps do, so nothing is
+needed there.
 
 Every gitgraph whose page lives in the app browser holds a lease file
 (``<cache>/leases/<pid>``) while it runs; the reaper only counts live leases.
@@ -263,23 +265,23 @@ def _reaper_running() -> bool:
         return False
 
 
-def keep_browser_warm(exe: str) -> bool:
-    """Ask the running app browser to stay up without windows, and start the reaper
-    that quits it later. Does nothing when a reaper already looks after it."""
-    seconds = keep_s()
-    if not seconds:
-        return False
-    from .gitdata import child_env
+KEEP_ALIVE_FLAG = "--keep-alive-for-test"
 
+
+def browser_flags() -> List[str]:
+    """Extra flags for starting the app browser: stay up after the last window."""
+    return [KEEP_ALIVE_FLAG] if keep_s() else []
+
+
+def keep_browser_warm() -> bool:
+    """Start the reaper that quits the warm browser later, unless one runs already."""
+    seconds = keep_s()
+    if not seconds or _reaper_running():
+        return False
     try:
-        # every time: the browser may have been restarted since the last request
-        subprocess.Popen([exe, "--user-data-dir=" + profile_dir(), "--no-startup-window"],
+        subprocess.Popen([sys.executable, "-c", _REAPER_BOOT, profile_dir(), str(seconds)],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         env=child_env(), **_detached())
-        if not _reaper_running():
-            subprocess.Popen([sys.executable, "-c", _REAPER_BOOT, profile_dir(), str(seconds)],
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             **_detached())
+                         **_detached())
     except OSError:
         return False
     return True
@@ -456,3 +458,80 @@ def _raise_linux(title: str, timeout_s: float) -> bool:
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
         return res.returncode == 0
     return False
+
+
+# ------------------------------------------------------------- direct hand-over
+# Starting the browser executable only to have it pass its command line to the browser
+# that already runs with the same profile costs about 0.5 s on Windows (chrome.exe and
+# chrome.dll load first). Chromium's own hand-over is a single message to the running
+# browser: a WM_COPYDATA message to its "Chrome_MessageWindow" on Windows, a line on its
+# profile's SingletonSocket on Linux. gitgraph sends that message itself. It is not a
+# public interface, so open_ui still starts the executable when the window does not
+# connect soon after.
+
+def hand_over(argv: List[str], profile: str, cwd: str) -> bool:
+    """Ask the browser already running with ``profile`` to act on ``argv``.
+
+    ``argv`` is the full command line, executable first. True when a running browser
+    accepted the message; False when none runs (or anything fails): start ``argv`` then.
+    """
+    try:
+        if os.name == "nt":
+            return _hand_over_windows(argv, profile, cwd)
+        if sys.platform.startswith("linux"):
+            return _hand_over_linux(argv, profile, cwd)
+    except (OSError, ValueError, AttributeError):
+        pass
+    return False
+
+
+def _hand_over_windows(argv: List[str], profile: str, cwd: str) -> bool:
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.FindWindowExW.restype = wintypes.HWND
+    user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+    user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+    user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, ctypes.c_void_p,
+                                          wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
+    message_only = wintypes.HWND(-3)  # HWND_MESSAGE
+    # the window's title is the browser's profile folder
+    hwnd = user32.FindWindowExW(message_only, None, "Chrome_MessageWindow", os.path.normpath(os.path.abspath(profile)))
+    if not hwnd:
+        return False
+    pid = wintypes.DWORD(0)
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if pid.value:
+        user32.AllowSetForegroundWindow(pid.value)  # the new window may take the focus, as from chrome.exe
+
+    class CopyData(ctypes.Structure):
+        _fields_ = [("dwData", ctypes.c_size_t), ("cbData", wintypes.DWORD), ("lpData", ctypes.c_void_p)]
+
+    text = "START\0" + cwd + "\0" + subprocess.list2cmdline(argv) + "\0"
+    buf = ctypes.create_unicode_buffer(text, len(text))
+    data = CopyData(os.getpid(), ctypes.sizeof(buf), ctypes.cast(buf, ctypes.c_void_p))
+    result = ctypes.c_size_t(0)
+    sent = user32.SendMessageTimeoutW(hwnd, 0x004A, 0, ctypes.byref(data),  # WM_COPYDATA
+                                      0x0002, 5000, ctypes.byref(result))  # SMTO_ABORTIFHUNG, 5 s
+    return bool(sent) and result.value == 1
+
+
+def _hand_over_linux(argv: List[str], profile: str, cwd: str) -> bool:
+    import socket
+
+    path = os.path.join(profile, "SingletonSocket")
+    if not os.path.exists(path):  # follows the link to the socket: gone when the browser is
+        return False
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(5.0)
+        sock.connect(path)
+        sock.sendall(b"\0".join([b"START", os.fsencode(cwd)] + [os.fsencode(a) for a in argv]))
+        sock.shutdown(socket.SHUT_WR)
+        reply = b""
+        while len(reply) < 16:
+            part = sock.recv(16)
+            if not part:
+                break
+            reply += part
+    return reply.startswith(b"ACK")
