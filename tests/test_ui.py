@@ -106,7 +106,11 @@ def ui_server(demo_repo):
     t.join(5)
 
 
-def run_plan(srv, plan, query=""):
+def run_plan(srv, plan, query="", query_path=None, allow_logs=None):
+    """Run ``plan`` on the page (srv.url + query), or on another path of the server.
+
+    allow_logs: a regular expression for console messages the check expects
+    (an HTTP error the page shows to the user, say)."""
     shots = os.environ.get("GITGRAPH_SHOTS")
     if shots:
         os.makedirs(shots, exist_ok=True)
@@ -115,7 +119,8 @@ def run_plan(srv, plan, query=""):
         json.dump(plan, fh)
     try:
         out = subprocess.run(
-            NODE + [os.path.join(E2E, "cdp.mjs"), CHROME, srv.url + query, path] + ([shots] if shots else []),
+            NODE + [os.path.join(E2E, "cdp.mjs"), CHROME,
+                    ("http://127.0.0.1:%d%s" % (srv.port, query_path)) if query_path else srv.url + query, path] + ([shots] if shots else []),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180,
         )
     finally:
@@ -123,7 +128,8 @@ def run_plan(srv, plan, query=""):
     assert out.stdout, out.stderr.decode("utf-8", "replace")[-2000:]
     data = json.loads(out.stdout.decode("utf-8"))
     assert "error" not in data, data
-    assert data["logs"] == [], data["logs"]
+    logs = [line for line in data["logs"] if not (allow_logs and re.search(allow_logs, line))]
+    assert logs == [], data["logs"]
     return data["results"]
 
 

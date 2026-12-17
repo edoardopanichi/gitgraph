@@ -208,6 +208,7 @@
 
   function fetchJSON(url, init) {
     return fetch(url, init).then(function (r) {
+      if (r.status === 204) return null;
       return r.json().then(function (body) {
         if (!r.ok) {
           var err = new Error(body && body.error || ('HTTP ' + r.status));
@@ -636,7 +637,9 @@
   function computeRefsW() {
     if (!S.labelNatural) { S.refsW = 0; return; }
     var cap = Math.max(110, Math.min(300, Math.round(mainEl.clientWidth * 0.26)));
-    S.refsW = Math.max(90, Math.min(cap, S.labelNatural));
+    // never so narrow that a tag name or a short branch name gets cut
+    var least = Math.min(S.labelLeast || 0, Math.round(mainEl.clientWidth * 0.45));
+    S.refsW = Math.max(90, least, Math.min(cap, S.labelNatural));
   }
   function computePane() {
     computeRefsW();
@@ -952,12 +955,32 @@
     return items;
   }
 
-  // branches (and a detached HEAD) form one group, tags the other
+  // branches (and a detached HEAD) form one group, tags the other. The branch
+  // a stacked pill shows: the checked-out one, then main/master/develop, then the shortest.
+  var MAIN_NAMES = { main: 1, master: 1, trunk: 1, develop: 2, development: 2 };
+  function branchRank(i) {
+    if (i.type === 'detached' || i.current) return 0;
+    var bare = i.type === 'remote' ? i.name.slice(i.name.indexOf('/') + 1) : i.name;
+    return (MAIN_NAMES[bare] || 3) * 1000 + (i.type === 'remote' ? 500 : 0) + Math.min(499, i.name.length);
+  }
   function labelGroups(items) {
-    return {
-      branches: items.filter(function (i) { return i.type !== 'tag'; }),
-      tags: items.filter(function (i) { return i.type === 'tag'; }),
-    };
+    var branches = items.filter(function (i) { return i.type !== 'tag'; });
+    if (branches.length > 1) {
+      var best = 0;
+      for (var k = 1; k < branches.length; k++) if (branchRank(branches[k]) < branchRank(branches[best])) best = k;
+      if (best) branches = [branches[best]].concat(branches.slice(0, best), branches.slice(best + 1));
+    }
+    var tags = items.filter(function (i) { return i.type === 'tag'; });
+    if (tags.length > 1) tags.sort(tagOrder);
+    return { branches: branches, tags: tags };
+  }
+  // versions first (newest first), then the shorter names: they say the most in little space
+  var VERSION = /^v?\d+(\.\d+)*/i;
+  function tagOrder(a, b) {
+    var va = VERSION.test(a.name), vb = VERSION.test(b.name);
+    if (va !== vb) return va ? -1 : 1;
+    if (va) return b.name.localeCompare(a.name, undefined, { numeric: true });
+    return a.name.length - b.name.length || (a.name < b.name ? -1 : 1);
   }
 
   function iconFor(type) {
@@ -983,7 +1006,7 @@
 
   // width estimates for the label column (same font as .pill)
   var measureCtx = document.createElement('canvas').getContext('2d');
-  var PILL_MAX = 150, PILL_GAP = 4, STACK_W = 26, LABEL_PAD = 10, BRANCH_MIN = 72;
+  var PILL_MAX = 150, PILL_GAP = 4, STACK_W = 30, LABEL_PAD = 10, BRANCH_MIN = 140;
   function itemWidth(item) {
     measureCtx.font = '600 11px ' + getComputedStyle(document.body).fontFamily;
     var text = Math.ceil(measureCtx.measureText(item.name).width);
@@ -996,8 +1019,15 @@
     var branchW = g.branches.length ? itemWidth(g.branches[0]) + (g.branches.length > 1 ? STACK_W : 0) : 0;
     return { branchW: branchW, tagWs: g.tags.map(itemWidth) };
   }
+  // the least a commit's labels need: its first tag (folding the others) and a narrowed branch pill
+  var BRANCH_TIGHT = 80;
+  function minLabelWidth(sz, nBranches) {
+    var tag = sz.tagWs.length ? sz.tagWs[0] + (sz.tagWs.length > 1 ? STACK_W : 0) : 0;
+    var br = sz.branchW ? Math.min(sz.branchW, BRANCH_TIGHT + (nBranches > 1 ? STACK_W : 0)) : 0;
+    return tag + br + (tag && br ? PILL_GAP : 0) + LABEL_PAD + 6;
+  }
   function measureLabels() {
-    var sizes = new Map(), widest = 0;
+    var sizes = new Map(), widest = 0, least = 0;
     S.refsBySha.forEach(function (_, sha) {
       var items = labelItems(sha);
       if (!items.length) return;
@@ -1007,11 +1037,14 @@
       if (sz.branchW) parts.push(sz.branchW);
       var total = parts.reduce(function (a, b) { return a + b; }, 0) + PILL_GAP * (parts.length - 1) + LABEL_PAD + 6;
       if (total > widest) widest = total;
+      var need = minLabelWidth(sz, labelGroups(items).branches.length);
+      if (need > least) least = need;
     });
     var head = S.meta && S.meta.head;
     if (head && head.sha && !head.ref && !sizes.has(head.sha)) { sizes.set(head.sha, { branchW: 50, tagWs: [] }); widest = Math.max(widest, 66); }
     S.labelWidths = sizes;
     S.labelNatural = widest;
+    S.labelLeast = Math.min(widest, least);
   }
   // Tags first, then the branches (next to the dot). Several branches are one
   // stacked pill; tags show one by one while they fit, and the last one that
@@ -1023,7 +1056,7 @@
     var html = '';
     if (g.tags.length) {
       // the branch pill can shrink (ellipsis) to make room; tag names cannot
-      var branchMin = sz.branchW ? Math.min(sz.branchW, BRANCH_MIN + (g.branches.length > 1 ? STACK_W : 0)) : 0;
+      var branchMin = sz.branchW ? Math.min(sz.branchW, BRANCH_MIN) : 0;
       var room = avail - (branchMin ? branchMin + PILL_GAP : 0);
       var used = 0, n = 0;
       for (; n < g.tags.length; n++) {
@@ -1204,6 +1237,8 @@
     var rows = colhead.querySelector('.ch-rows');
     refs.style.left = GUTTER_W + 'px';
     refs.style.width = Math.max(0, S.refsW - 10) + 'px';
+    var refsText = S.refsW < 140 ? 'Refs' : 'Branches & tags';
+    if (refs.textContent !== refsText) refs.textContent = refsText;
     refs.hidden = !S.refsW;
     graph.style.left = graphLeft() + 'px';
     graph.style.width = S.paneW + 'px';
@@ -2102,7 +2137,19 @@
   fetchBtn.addEventListener('click', doFetch);
   // the working tree has no change events: look when the user comes back
   window.addEventListener('focus', function () { refreshStatus(); });
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) refreshStatus(); });
+  document.addEventListener('visibilitychange', function () {
+    reportVisibility();
+    if (!document.hidden) refreshStatus();
+  });
+  // a page nobody sees (another tab of the window, a minimized window) lets the
+  // server stop polling the repository; it catches up as soon as it is shown
+  var reportedVisible = true;
+  function reportVisibility() {
+    var visible = !tabHidden && !document.hidden;
+    if (visible === reportedVisible || SHOT) return;
+    reportedVisible = visible;
+    postJSON('api/visibility', { page: PAGE_ID, visible: visible }).catch(function () { /* old server or gone */ });
+  }
 
   // -------------------------------------------------------- live updates
   var PAGE_ID = Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
@@ -2179,6 +2226,7 @@
       if (m.gitgraph === 'prefs' && m.prefs) applyPrefs(m.prefs);
       else if (m.gitgraph === 'visible') {
         tabHidden = !m.visible;
+        reportVisibility();
         if (!tabHidden) { refreshStatus(); schedule(); viewport.focus({ preventScroll: true }); }
       } else if (m.gitgraph === 'focus') viewport.focus({ preventScroll: true });
     });

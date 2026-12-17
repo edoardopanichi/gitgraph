@@ -484,3 +484,18 @@ def test_warm_log_without_temp_storage(repo, monkeypatch):
     with GitGraphServer(str(repo.path), auto_exit=False, avatars=False) as srv:
         srv._warm_log("sig", ["log"])
         assert srv.take_first_log("sig", ["log"]) is None
+
+
+def test_hidden_pages_pause_the_ref_polling(server):
+    w = server.watcher
+    server.lifetime.connect("pageA")
+    try:
+        assert not w.idle()
+        assert post(server, "api/visibility", {"page": "pageA", "visible": False})[0] == 204
+        assert w.idle()  # the only page is hidden: no polling
+        assert post(server, "api/visibility", {"page": "bad id!", "visible": False})[0] == 400
+        assert post(server, "api/visibility", {"page": "pageA", "visible": True}, origin=None)[0] == 403
+        assert post(server, "api/visibility", {"page": "pageA", "visible": True})[0] == 204
+        assert not w.idle()
+    finally:
+        server.lifetime.disconnect("pageA")

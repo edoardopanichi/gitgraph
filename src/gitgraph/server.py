@@ -178,6 +178,22 @@ class RepoWatcher(threading.Thread):
         self._shallow_path: Optional[str] = None
         self._poll_lock = threading.Lock()
         self._stop_event = threading.Event()
+        # pages that are not on screen (another tab of the window, a minimized
+        # window): when every open page is hidden, nobody needs the polling
+        self.hidden_pages: Set[str] = set()
+        self._hidden_lock = threading.Lock()
+
+    def set_visible(self, page: str, visible: bool) -> None:
+        with self._hidden_lock:
+            if visible:
+                self.hidden_pages.discard(page)
+            elif len(self.hidden_pages) < 64:
+                self.hidden_pages.add(page)
+
+    def idle(self) -> bool:
+        clients = self.lifetime.clients
+        with self._hidden_lock:
+            return clients <= 0 or len(self.hidden_pages) >= clients
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -204,7 +220,7 @@ class RepoWatcher(threading.Thread):
 
     def run(self) -> None:
         while not self._stop_event.wait(self.interval_s):
-            if self.lifetime.clients <= 0:
+            if self.idle():
                 continue
             with self._poll_lock:
                 previous = self.signature
@@ -703,7 +719,7 @@ class Handler(BaseHTTPRequestHandler):
             srv.lifetime.bye(_page_id(parse_qs(parts.query)))
             self._send(204, b"", "text/plain")
             return
-        if route not in ("api/git", "api/prefs"):
+        if route not in ("api/git", "api/prefs", "api/visibility"):
             self._error(404, "not found")
             return
         # Writes: only from our own page (exact Origin) and only as JSON, which
@@ -721,6 +737,12 @@ class Handler(BaseHTTPRequestHandler):
             if route == "api/prefs":
                 from .browser import save_prefs
                 self._json(save_prefs(body))
+            elif route == "api/visibility":
+                page = str(body.get("page") or "")
+                if not _PAGE_RE.match(page):
+                    raise ValueError("bad page id")
+                srv.watcher.set_visible(page, bool(body.get("visible")))
+                self._send(204, b"", "text/plain")
             else:
                 self._git(body)
         except ValueError as exc:
@@ -931,4 +953,5 @@ class Handler(BaseHTTPRequestHandler):
             return
         finally:
             srv.events.unsubscribe(sub)
+            srv.watcher.set_visible(page, True)
             srv.lifetime.disconnect(page)
