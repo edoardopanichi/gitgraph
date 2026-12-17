@@ -713,6 +713,23 @@ class Handler(BaseHTTPRequestHandler):
     def _error(self, status: int, message: str) -> None:
         self._json({"error": message}, status)
 
+    def _refuse(self, status: int, message: str) -> None:
+        """Refuse a request with a body, after reading the body (at most MAX_BODY).
+
+        Closing a socket with unread data makes Windows reset the connection, and
+        the client may then lose the answer.
+        """
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if 0 < length <= MAX_BODY:
+            try:
+                self.rfile.read(length)
+            except OSError:
+                pass
+        self._error(status, message)
+
     # ---- routing -------------------------------------------------------
     def do_GET(self) -> None:  # noqa: N802 - stdlib name
         srv = self.server
@@ -784,7 +801,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802 - stdlib name
         srv = self.server
         if self.headers.get("Host", "") not in srv.allowed_hosts:
-            self._error(403, "forbidden host")
+            self._refuse(403, "forbidden host")
             return
         parts = urlsplit(self.path)
         if parts.path in ("/join/hello", "/join/tab"):
@@ -792,7 +809,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         prefix = "/%s/" % srv.token
         if not parts.path.startswith(prefix):
-            self._error(404, "not found")
+            self._refuse(404, "not found")
             return
         route = parts.path[len(prefix):]
         if route == "api/bye":  # a beacon: plain text, no body
@@ -800,16 +817,16 @@ class Handler(BaseHTTPRequestHandler):
             self._send(204, b"", "text/plain")
             return
         if route not in ("api/git", "api/prefs", "api/visibility"):
-            self._error(404, "not found")
+            self._refuse(404, "not found")
             return
         # Writes: only from our own page (exact Origin) and only as JSON, which
         # a cross-site form or a no-cors fetch cannot send.
         origin = self.headers.get("Origin", "")
         if origin not in ("http://%s" % h for h in srv.allowed_hosts):
-            self._error(403, "forbidden origin")
+            self._refuse(403, "forbidden origin")
             return
         if not self.headers.get("Content-Type", "").startswith("application/json"):
-            self._error(415, "expected JSON")
+            self._refuse(415, "expected JSON")
             return
         srv.lifetime.touch()
         try:
