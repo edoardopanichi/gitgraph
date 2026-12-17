@@ -5,10 +5,12 @@
  * @brief Time a real gitgraph launch: command start -> window shown -> graph loaded.
  *
  * usage: node tests/e2e/launch_bench.mjs <chromium> <repo> [--runs N] [--cmd "<gitgraph command>"]
- *        [--extra "<browser flags>"] [--warm] [--json]
+ *        [--extra "<browser flags>"] [--warm | --natural] [--json]
  *
  * --extra adds flags to every browser start; --warm keeps a windowless browser running
- * with gitgraph's profile (only the window is closed after each run).
+ * with gitgraph's profile (only the window is closed after each run); --natural closes only
+ * the window, 4 s after loading, like a user would, so gitgraph's own warm browser
+ * (GITGRAPH_KEEP_BROWSER) applies from the second run on.
  *
  * Starts the gitgraph command (default: the current Python with -m gitgraph) the way
  * a user does, with GITGRAPH_BROWSER pointing at a small wrapper that adds a remote
@@ -34,8 +36,9 @@ const RUNS = +opt('--runs', '5');
 const CMD = opt('--cmd', '');
 const EXTRA = opt('--extra', '');
 const JSON_OUT = argv.includes('--json');
-const WARM = argv.includes('--warm');
-const [chrome, repo] = argv.filter((a) => a !== '--json' && a !== '--warm');
+const NATURAL = argv.includes('--natural');
+const WARM = argv.includes('--warm') || NATURAL; // both close only the window
+const [chrome, repo] = argv.filter((a) => !['--json', '--warm', '--natural'].includes(a));
 if (!chrome || !repo) {
   console.error('usage: node launch_bench.mjs <chromium> <repo> [--runs N] [--cmd "..."] [--json]');
   process.exit(2);
@@ -121,6 +124,7 @@ async function once() {
   }
   out.printed_ms = printed;
   c.close();
+  if (NATURAL) await sleep(4000);
   const ver = WARM ? null : await json(`http://127.0.0.1:${PORT}/json/version`);
   if (WARM) await json(`http://127.0.0.1:${PORT}/json/close/${target.id}`);
   if (ver) {
@@ -138,7 +142,7 @@ async function once() {
 
 const median = (a) => { const s = a.filter((x) => x !== null).sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : null; };
 const runs = [];
-if (WARM) {
+if (WARM && !NATURAL) {
   // the profile path gitgraph uses (browser.app_window_argv)
   spawn(wrapper, ['--user-data-dir=' + path.join(cache, 'browser-profile'), '--no-startup-window', '--no-first-run'],
         { stdio: 'ignore', detached: true, shell: process.platform === 'win32' }).unref();
@@ -156,5 +160,8 @@ else {
 if (WARM) {
   const ver = await json(`http://127.0.0.1:${PORT}/json/version`);
   if (ver) { const b = cdp(ver.webSocketDebuggerUrl); await b.ready; b.send('Browser.close'); await sleep(500); b.close(); }
+  try { // gitgraph's reaper would otherwise wait out GITGRAPH_KEEP_BROWSER for nothing
+    process.kill(+fs.readFileSync(path.join(cache, 'reaper.pid'), 'utf8'));
+  } catch { /* none */ }
 }
 fs.rmSync(work, { recursive: true, force: true });
