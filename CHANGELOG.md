@@ -3,8 +3,10 @@
 Each release bumps `__version__`, which is what lets `pipx upgrade gitgraph` install it, and is
 tagged `vX.Y.Z` on `main`.
 
-## Unreleased
+## 2.1.1
 
+- Windows: a page that opens many connections at once could have some refused
+  (`ERR_CONNECTION_REFUSED`) because the server's listen backlog was only 5; it is now 128.
 - The server reads the body of a write request it refuses (wrong origin, not JSON) before
   answering, so Windows no longer resets the connection before the client reads the answer
   (seen as a flaky test on Windows CI).
