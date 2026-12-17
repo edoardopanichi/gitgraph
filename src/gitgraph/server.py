@@ -75,15 +75,26 @@ class Lifetime:
         self._byes: Set[str] = set()  # pages that announced they are leaving
         self._last_page: Optional[str] = None
         self._last_announced = False
+        self._pages: Dict[str, int] = {}  # connected page id -> open event streams
 
     def connect(self, page: str = "") -> None:
         with self._lock:
             self.clients += 1
             self.ever_connected = True
+            self._pages[page] = self._pages.get(page, 0) + 1
+
+    def connected_pages(self) -> Set[str]:
+        with self._lock:
+            return set(self._pages)
 
     def disconnect(self, page: str = "") -> None:
         with self._lock:
             self.clients -= 1
+            left = self._pages.get(page, 0) - 1
+            if left > 0:
+                self._pages[page] = left
+            else:
+                self._pages.pop(page, None)
             self._since = time.monotonic()
             self._last_page = page
             self._last_announced = page in self._byes
@@ -187,13 +198,17 @@ class RepoWatcher(threading.Thread):
         with self._hidden_lock:
             if visible:
                 self.hidden_pages.discard(page)
-            elif len(self.hidden_pages) < 64:
+            elif len(self.hidden_pages) < 64 and page in self.lifetime.connected_pages():
+                # a page that already disconnected must not count as hidden for ever
                 self.hidden_pages.add(page)
 
     def idle(self) -> bool:
-        clients = self.lifetime.clients
+        if self.lifetime.clients <= 0:
+            return True
+        connected = self.lifetime.connected_pages()
         with self._hidden_lock:
-            return clients <= 0 or len(self.hidden_pages) >= clients
+            self.hidden_pages &= connected
+            return bool(connected) and connected <= self.hidden_pages
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -474,7 +489,8 @@ class GitGraphServer(ThreadingHTTPServer):
 
     def join_hello(self, nonce: str) -> Dict[str, str]:
         """First join step: prove we know the secret, hand out a one-time challenge."""
-        proof = hmac.new(self.join_secret.encode(), nonce.encode("utf-8", "replace"), "sha256").hexdigest()
+        from .browser import join_mac
+        proof = join_mac(self.join_secret, "hello", nonce)
         challenge = secrets.token_urlsafe(18)
         now = time.monotonic()
         with self._join_lock:
@@ -489,10 +505,13 @@ class GitGraphServer(ThreadingHTTPServer):
             issued = self._challenges.pop(challenge, None)
         if issued is None or time.monotonic() - issued > 30:
             return False
-        want = hmac.new(self.join_secret.encode(), challenge.encode(), "sha256").hexdigest()
+        from .browser import join_mac
+        # a different label than hello's proof, and bound to the url: hello cannot be
+        # used to sign a tab request
+        want = join_mac(self.join_secret, "tab", challenge, url)
         if not hmac.compare_digest(want.encode(), auth.encode("utf-8", "replace")):
             return False
-        if not JOIN_URL_RE.match(url):
+        if not JOIN_URL_RE.fullmatch(url):
             return False
         self.events.publish_to_shell("addtab", json.dumps({"url": url}))
         return True
@@ -503,7 +522,7 @@ _PAGE_RE = re.compile(r"^[A-Za-z0-9]{1,32}$")
 
 def _page_id(q: Dict[str, List[str]]) -> str:
     value = (q.get("page") or [""])[-1]
-    return value if _PAGE_RE.match(value) else ""
+    return value if _PAGE_RE.fullmatch(value) else ""
 
 
 def _client_gone(sock: socket.socket) -> bool:
@@ -739,7 +758,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(save_prefs(body))
             elif route == "api/visibility":
                 page = str(body.get("page") or "")
-                if not _PAGE_RE.match(page):
+                if not _PAGE_RE.fullmatch(page):
                     raise ValueError("bad page id")
                 srv.watcher.set_visible(page, bool(body.get("visible")))
                 self._send(204, b"", "text/plain")

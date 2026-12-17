@@ -14,13 +14,15 @@ lists are split into several calls where that is safe, and refused otherwise.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from . import gitdata
 
@@ -69,7 +71,8 @@ def run(repo: str, args: Sequence[str], timeout_s: float = 60.0, stdin: Optional
     extra = dict(env or {})
     if network:
         extra["_network"] = "1"
-        if os.name == "nt" and not os.environ.get("GIT_SSH_COMMAND") and not _has_ssh_command(repo):
+        if (os.name == "nt" and not os.environ.get("GIT_SSH_COMMAND") and not os.environ.get("GIT_SSH")
+                and not _has_ssh_command(repo)):
             # a hidden console could otherwise wait forever for a passphrase
             extra["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes"
     kwargs: Dict[str, object] = {}
@@ -87,7 +90,13 @@ def run(repo: str, args: Sequence[str], timeout_s: float = 60.0, stdin: Optional
         out, err = proc.communicate(stdin, timeout=timeout_s)
     except subprocess.TimeoutExpired:
         _kill_tree(proc)
-        proc.communicate()
+        try:
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            # a helper outside the process group still holds the pipes: let it go
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe:
+                    pipe.close()
         raise OpError("git %s took longer than %d s and was stopped" % (args[0], timeout_s), 504)
     return proc.returncode, out, err
 
@@ -219,7 +228,16 @@ def parse_status_v2(data: bytes) -> Dict[str, object]:
             files.append({"path": _decode(path), "xy": "??", "status": "A", "untracked": True,
                           "dir": path.endswith(b"/"), "staged": False, "conflict": False,
                           "added": None, "deleted": None})
-    return {"branch": branch, "files": files}
+    # `git rm --cached f` (file kept) lists f twice: staged deletion and untracked.
+    # One row per path: the tracked entry, marked as also present on disk.
+    tracked = {f["path"]: f for f in files if not f["untracked"]}
+    merged = []
+    for f in files:
+        if f["untracked"] and f["path"] in tracked:
+            tracked[f["path"]]["alsoUntracked"] = True
+        else:
+            merged.append(f)
+    return {"branch": branch, "files": merged}
 
 
 def _entry(path: bytes, xy: str, sub: bytes) -> Dict[str, object]:
@@ -283,7 +301,8 @@ def _resolve_selection(repo: str, selected: Sequence[str], seen: Sequence[str]) 
     unknown = [p for p in selected if p not in by_path]
     if unknown:
         raise OpError("%s is no longer changed; the list was refreshed" % unknown[0], 409)
-    unseen = [p for p in by_path if p not in set(seen)]
+    seen_set = set(seen)
+    unseen = [p for p in by_path if p not in seen_set]
     if unseen:
         raise OpError("the working tree changed (%s); review the list again" % unseen[0], 409)
     if not selected:
@@ -409,11 +428,13 @@ def discard(repo: str, selected: Sequence[str], seen: Sequence[str]) -> Dict[str
     st, chosen, _ = _resolve_selection(repo, selected, seen)
     if not st["branch"]["oid"]:  # type: ignore[index]
         raise OpError("nothing committed yet: discard is not available")
-    tracked = [f["path"] for f in chosen if not f["untracked"]]
+    tracked = [str(f["path"]) for f in chosen if not f["untracked"]]
     new = [f for f in chosen if f["untracked"]]
-    # staged new files: drop them from the index first, then delete like untracked ones
-    added = [f["path"] for f in chosen if not f["untracked"] and str(f["xy"])[0] == "A"]
-    restore = [p for p in tracked if p not in set(added)]
+    # Tracked paths in HEAD go back to HEAD (conflicts included); the others were
+    # added since (staged new files, added-by-them conflicts): unstage, then delete.
+    in_head = _in_head(repo, tracked)
+    added = [p for p in tracked if p not in in_head]
+    restore = [p for p in tracked if p in in_head]
     for part in _chunks(added):
         _check(run(repo, ["rm", "-q", "--cached", "--ignore-unmatch", "--"] + part, timeout_s=120), "git rm")
     for part in _chunks(restore):
@@ -437,6 +458,16 @@ def discard(repo: str, selected: Sequence[str], seen: Sequence[str]) -> Dict[str
     return {"ok": True, "message": msg}
 
 
+def _in_head(repo: str, paths: Sequence[str]) -> Set[str]:
+    """Which of ``paths`` exist in HEAD (one ls-tree per chunk of paths)."""
+    found: Set[str] = set()
+    for part in _chunks(paths):
+        out = _check(run(repo, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD", "--"] + part,
+                         timeout_s=60), "git ls-tree")
+        found.update(_decode(p) for p in out.split(b"\0") if p)
+    return found
+
+
 def checkout(repo: str, ref: Optional[str] = None, sha: Optional[str] = None) -> Dict[str, object]:
     """Check out a branch (local or remote, creating a tracking branch), a tag or a commit.
 
@@ -447,6 +478,8 @@ def checkout(repo: str, ref: Optional[str] = None, sha: Optional[str] = None) ->
         r = refs.get(ref)
         if r is None:
             raise OpError("unknown ref: %s" % ref)
+        if r.name.startswith("-") or r.name.split("/")[-1].startswith("-"):
+            raise OpError("gitgraph does not check out a ref whose name starts with '-': %s" % r.name)
         if r.kind == "head":
             _check(run(repo, ["switch", "--no-guess", r.name], timeout_s=120), "git switch")
             return {"ok": True, "message": "Switched to %s" % r.name}
@@ -526,11 +559,20 @@ def worktree_diff(repo: str, path: str) -> Dict[str, object]:
 def _new_file_diff(repo: str, path: str) -> Dict[str, object]:
     full = os.path.join(repo, path)
     try:
-        size = os.path.getsize(full)
-        if size > MAX_DIFF_BYTES:
-            return {"tooLarge": True, "text": "", "bytes": size}
-        with open(full, "rb") as fh:
-            data = fh.read()
+        info = os.lstat(full)
+        if stat.S_ISLNK(info.st_mode):  # git stores the link's target, not what it points to
+            data = os.fsencode(os.readlink(full))
+            size = len(data)
+        elif not stat.S_ISREG(info.st_mode):
+            return {"text": "", "error": "not a regular file"}
+        else:
+            size = info.st_size
+            if size > MAX_DIFF_BYTES:
+                return {"tooLarge": True, "text": "", "bytes": size}
+            with open(full, "rb") as fh:
+                data = fh.read(MAX_DIFF_BYTES + 1)
+            if len(data) > MAX_DIFF_BYTES:
+                return {"tooLarge": True, "text": "", "bytes": len(data)}
     except OSError as exc:
         return {"text": "", "error": exc.strerror}
     if b"\0" in data[:8000]:
@@ -577,11 +619,44 @@ def _editor() -> Optional[List[str]]:
     custom = os.environ.get("GITGRAPH_EDITOR")
     if custom:
         import shlex
-        return shlex.split(custom, posix=os.name != "nt")
+        if os.name != "nt":
+            return shlex.split(custom)
+        # Windows: keep backslashes, drop the quotes around a path with spaces
+        return [t[1:-1] if len(t) > 1 and t[0] == t[-1] == '"' else t for t in shlex.split(custom, posix=False)]
     code = shutil.which("code")
+    if code and os.name == "nt" and code.lower().endswith(".cmd"):
+        # VS Code's code.cmd runs through cmd.exe; start Code.exe itself instead
+        exe = os.path.normpath(os.path.join(os.path.dirname(code), "..", "Code.exe"))
+        return [exe] if os.path.isfile(exe) else [code]
     if code:
         return [code]
     return None
+
+
+# What may reach a batch file's command line: cmd.exe treats & | < > ^ % ! ( ) " and line breaks specially
+_BATCH_SAFE = re.compile(r'[^&|<>^%!()"\r\n]+')
+
+
+def _batch_unsafe(cmd: Sequence[str], path: str) -> bool:
+    return (os.name == "nt" and os.path.splitext(cmd[0])[1].lower() in (".cmd", ".bat")
+            and not _BATCH_SAFE.fullmatch(path))
+
+
+# Files of these types open in their default app; anything else is shown in the file manager
+_DOC_EXT = {
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".ico", ".heic", ".avif", ".psd",
+    ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".rtf", ".epub",
+    ".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac", ".mp4", ".mov", ".avi", ".mkv", ".webm",
+    ".ttf", ".otf", ".woff", ".woff2", ".zip", ".7z", ".gz", ".tar", ".tgz", ".xz", ".bz2",
+}
+
+
+def _reveal(full: str) -> List[str]:
+    if os.name == "nt":
+        return ["explorer.exe", "/select," + full]
+    if sys.platform == "darwin":
+        return ["open", "-R", full]
+    return ["xdg-open", os.path.dirname(full)]
 
 
 def open_file(repo: str, path: str, launcher=None) -> Dict[str, object]:
@@ -601,26 +676,34 @@ def open_file(repo: str, path: str, launcher=None) -> Dict[str, object]:
     if not os.path.isfile(full):
         raise OpError("%s does not exist in the working tree (deleted or not checked out)" % path, 404)
     run_it = launcher or _launch
+    name = os.path.basename(full)
     if _is_text(full):
         editor = _editor()
-        if editor:
+        if editor and not _batch_unsafe(editor, full):
             run_it(editor + [full])
         elif os.name == "nt":
             run_it(["notepad.exe", full])
         elif sys.platform == "darwin":
-            run_it(["open", "-t", full])
+            run_it(["open", "-t", full])  # always a text editor, never runs the file
+        elif _blocked(full) or os.path.splitext(full)[1].lower() in (".html", ".htm", ".svg"):
+            # xdg-open could run a script or a .desktop file: show it in the folder instead
+            run_it(_reveal(full))
+            return {"ok": True, "message": "Showed %s in its folder (set GITGRAPH_EDITOR to open it)" % name}
         else:
             run_it(["xdg-open", full])
-        return {"ok": True, "message": "Opened %s" % os.path.basename(full)}
+        return {"ok": True, "message": "Opened %s" % name}
     if _blocked(full):
         raise OpError("%s is a program or script; gitgraph does not run it. Its path was copied." % path, 403)
+    if os.path.splitext(full)[1].lower() not in _DOC_EXT:
+        run_it(_reveal(full))
+        return {"ok": True, "message": "Showed %s in its folder" % name}
     if os.name == "nt":
         run_it(("startfile", full))
     elif sys.platform == "darwin":
         run_it(["open", full])
     else:
         run_it(["xdg-open", full])
-    return {"ok": True, "message": "Opened %s" % os.path.basename(full)}
+    return {"ok": True, "message": "Opened %s" % name}
 
 
 def _launch(cmd) -> None:

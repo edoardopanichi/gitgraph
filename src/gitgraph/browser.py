@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import html
 import json
 import os
@@ -330,3 +332,9 @@ def open_ui(url: str, mode: str = "app", on_fallback: Optional[Callable[[], Opti
     if webbrowser.open(url):
         return "tab", "browser tab"
     return "none", "no browser found - open the URL yourself"
+
+
+def join_mac(secret: str, label: str, *parts: str) -> str:
+    """HMAC for the window-join handshake; the label keeps each step's MACs apart."""
+    msg = "\n".join((label,) + parts).encode("utf-8", "replace")
+    return hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()

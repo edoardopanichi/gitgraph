@@ -67,3 +67,10 @@ test('ten thousand files build and render quickly', () => {
   assert.ok(html.length > 100000);
   assert.ok(Date.now() - t0 < 1500, 'took ' + (Date.now() - t0) + ' ms');
 });
+
+test('folders named like Object members work', () => {
+  const root = Tree.build([{ path: 'constructor/a.js' }, { path: 'src/toString/x.c' }, { path: '__proto__/y' },
+    { path: 'hasOwnProperty/z/q.txt' }]);
+  assert.strictEqual(root.count, 4);
+  assert.strictEqual(Tree.filesUnder(Tree.find(root, '__proto__')).length, 1);
+});

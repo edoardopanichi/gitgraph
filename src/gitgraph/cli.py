@@ -151,11 +151,10 @@ def try_join(url: str) -> bool:
     (a program that took over a stale port gets nothing), then we answer its
     challenge the same way. Stale window files are removed.
     """
-    import hashlib
     import hmac
     import secrets as _secrets
     from . import __version__
-    from .browser import window_entries
+    from .browser import join_mac, window_entries
 
     for path, entry in window_entries():
         port, secret = entry.get("port"), entry.get("secret")
@@ -172,11 +171,11 @@ def try_join(url: str) -> bool:
             continue
         if status != 200 or not isinstance(hello, dict):
             continue
-        proof = hmac.new(secret.encode(), nonce.encode(), hashlib.sha256).hexdigest()
+        proof = join_mac(secret, "hello", nonce)
         if not hmac.compare_digest(proof.encode(), str(hello.get("proof", "")).encode()):
             continue
         challenge = str(hello.get("challenge", ""))
-        auth = hmac.new(secret.encode(), challenge.encode(), hashlib.sha256).hexdigest()
+        auth = join_mac(secret, "tab", challenge, url)
         try:
             status, _ = _post_json(port, "/join/tab", {"challenge": challenge, "auth": auth, "url": url})
         except (OSError, ValueError):
@@ -266,12 +265,16 @@ def serve(args: argparse.Namespace, repo: str) -> int:
     if args.no_open:
         opened.set()
     else:
-        from .browser import can_use_launch_file, file_url, open_ui, write_launch_file, write_window_file
+        from .browser import (can_use_launch_file, file_url, find_chromium, open_ui, write_launch_file,
+                              write_window_file)
 
         tab_idle_s = server.lifetime.idle_s
 
         def as_tab() -> None:
             server.lifetime.idle_s = tab_idle_s
+            # a normal browser tab is no window shell: it serves the page itself, takes no tabs
+            server.app_mode = False
+            server.forget_window_file()
 
         def fallback_to_tab() -> str:
             # the app window failed after (maybe) using the first link
@@ -285,7 +288,7 @@ def serve(args: argparse.Namespace, repo: str) -> int:
             server.lifetime.idle_s = server.lifetime.grace_s
         mode = "tab" if args.tab else "app"
         app_url = None
-        if mode == "app":
+        if mode == "app" and find_chromium():
             # this window takes later gitgraphs as tabs (written before the browser starts,
             # so two launches at the same moment find each other)
             server.app_mode = True

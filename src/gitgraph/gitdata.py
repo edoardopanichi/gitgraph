@@ -97,7 +97,7 @@ def find_repo(path: str) -> str:
 
 
 def is_sha(value: str) -> bool:
-    return bool(SHA_RE.match(value or ""))
+    return bool(SHA_RE.fullmatch(value or ""))
 
 
 @dataclass

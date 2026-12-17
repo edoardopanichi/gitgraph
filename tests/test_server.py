@@ -402,6 +402,16 @@ def test_join_adds_a_tab_only_with_the_secret(server, fresh_prefs):
     server.events.unsubscribe(q)
     status, hello = post_join(server, "/join/hello", {"nonce": "n"})
     assert post_join(server, "/join/tab", {"challenge": hello["challenge"], "auth": "0" * 64, "url": url})[0] == 403
+    # reflection: hello signs any nonce, but its proof is no answer to a challenge
+    _, first = post_join(server, "/join/hello", {"nonce": "x"})
+    _, second = post_join(server, "/join/hello", {"nonce": first["challenge"]})
+    assert post_join(server, "/join/tab", {"challenge": first["challenge"], "auth": second["proof"],
+                                           "url": url})[0] == 403
+    # the answer is bound to the url
+    _, third = post_join(server, "/join/hello", {"nonce": "y"})
+    auth = browser.join_mac("s3cret", "tab", third["challenge"], url)
+    other = url.replace("5555", "5556")
+    assert post_join(server, "/join/tab", {"challenge": third["challenge"], "auth": auth, "url": other})[0] == 403
     server.forget_window_file()
 
 
@@ -497,5 +507,13 @@ def test_hidden_pages_pause_the_ref_polling(server):
         assert post(server, "api/visibility", {"page": "pageA", "visible": True}, origin=None)[0] == 403
         assert post(server, "api/visibility", {"page": "pageA", "visible": True})[0] == 204
         assert not w.idle()
+        # a page that is no longer connected never counts as hidden
+        assert post(server, "api/visibility", {"page": "gone", "visible": False})[0] == 204
+        assert not w.idle()
     finally:
         server.lifetime.disconnect("pageA")
+    server.lifetime.connect("pageB")
+    try:
+        assert not w.idle()
+    finally:
+        server.lifetime.disconnect("pageB")

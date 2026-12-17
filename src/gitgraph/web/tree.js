@@ -15,7 +15,7 @@
   }
 
   function newDir(name, path) {
-    return { name: name, path: path, dirs: [], files: [], count: 0, added: 0, deleted: 0, binary: 0, index: {} };
+    return { name: name, path: path, dirs: [], files: [], count: 0, added: 0, deleted: 0, binary: 0, index: Object.create(null) };
   }
 
   // files: [{path, added, deleted, ...}] -> root folder node

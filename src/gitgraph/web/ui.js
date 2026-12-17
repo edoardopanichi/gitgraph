@@ -328,7 +328,10 @@
     this.msg = this.q('.ch-msg');
     this.tree = new FileTree(this.q('.ch-tree'), {
       checkable: true, checkNew: true,
-      getDiff: function (f) { return deps.getJSON('api/wdiff?path=' + encodeURIComponent(f.path)); },
+      getDiff: function (f) {
+        try { return deps.getJSON('api/wdiff?path=' + encodeURIComponent(f.path)); }
+        catch (e) { return Promise.reject(new Error('This file name is not valid text; use git in a terminal.')); }
+      },
       diffMode: deps.diffMode, setDiffMode: deps.setDiffMode,
       canOpen: function (f) { return f.status !== 'D' && !f.dir; },
       openFile: function (f) { deps.openFile(f.path); },
@@ -363,7 +366,10 @@
     var self = this;
     clearInterval(this.timer);
     // the working tree has no change notifications: look again while the panel is open
-    this.timer = setInterval(function () { if (!document.hidden && !self.busy) self.refresh(false); }, 3000);
+    this.timer = setInterval(function () {
+      // one request at a time, and none while this page is not on screen
+      if (!document.hidden && !self.busy && !self.pending && !(self.d.isHidden && self.d.isHidden())) self.refresh(false);
+    }, 3000);
     setTimeout(function () { if (!self.msg.value) self.msg.focus({ preventScroll: true }); }, 0);
   };
   ChangesPanel.prototype.close = function () {
@@ -376,7 +382,10 @@
   ChangesPanel.prototype.refresh = function (force) {
     var self = this;
     var my = (this.gen = (this.gen || 0) + 1);
+    this.pending = true;
+    var done = function () { if (my === self.gen) self.pending = false; };
     return this.d.getJSON('api/status').then(function (st) {
+      done();
       if (my !== self.gen) return st;
       self.st = st;
       var changes = st.files.length;
@@ -393,6 +402,7 @@
       }
       return st;
     }, function (err) {
+      done();
       if (my !== self.gen) return null;
       self.d.onCount(0, null, err);
       if (self.isOpen()) self.alert(err.message);
@@ -441,7 +451,8 @@
     q('.ch-branch').innerHTML = bits.join(' · ');
 
     var note = '';
-    if (st.inProgress) note = 'A ' + st.inProgress + ' is in progress: commit all files to conclude it.';
+    if (st.inProgress === 'rebase') note = 'A rebase is in progress: finish it in a terminal (git rebase --continue).';
+    else if (st.inProgress) note = 'A ' + st.inProgress + ' is in progress: commit all files to conclude it.';
     else if (!st.partialAllowed) note = 'There are conflicts: resolve them, then commit all files.';
     if (st.foldedUntracked) note += (note ? ' ' : '') + 'Many new files: untracked folders are listed as one entry.';
     q('.ch-note').hidden = !note;
@@ -552,7 +563,7 @@
     if (!sel.selected.length || this.busy) return Promise.resolve();
     var byPath = new Map(this.tree.files.map(function (f) { return [f.path, f]; }));
     var chosen = sel.selected.map(function (p) { return byPath.get(p); });
-    var fresh = chosen.filter(function (f) { return f.untracked || (f.status === 'A'); }).length;
+    var fresh = chosen.filter(function (f) { return f.untracked || (f.status === 'A' && !f.conflict && !f.alsoUntracked); }).length;
     var list = chosen.slice(0, 8).map(function (f) { return '<li><bdi>' + esc(f.path) + '</bdi></li>'; }).join('') +
       (chosen.length > 8 ? '<li class="muted">… and ' + (chosen.length - 8) + ' more</li>' : '');
     return confirmDialog({

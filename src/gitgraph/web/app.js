@@ -1402,7 +1402,11 @@
     var key = sha + '\0' + f.path + '\0' + (f.from || '');
     var p = diffCache.get(key);
     if (p) return p;
-    p = fetchJSON('api/diff?sha=' + sha + '&path=' + encodeURIComponent(f.path) + (f.from ? '&from=' + encodeURIComponent(f.from) : ''));
+    try {
+      p = fetchJSON('api/diff?sha=' + sha + '&path=' + encodeURIComponent(f.path) + (f.from ? '&from=' + encodeURIComponent(f.from) : ''));
+    } catch (e) { // a file name that is not valid text (lone surrogates)
+      return Promise.reject(new Error('This file name is not valid text; use git in a terminal.'));
+    }
     diffCache.set(key, p);
     p.catch(function () { diffCache.delete(key); });
     if (diffCache.size > 300) diffCache.delete(diffCache.keys().next().value);
@@ -2077,6 +2081,7 @@
 
   var changes = new UI.ChangesPanel({
     el: changesEl,
+    isHidden: function () { return tabHidden; },
     getJSON: fetchJSON,
     post: gitOp,
     toast: toast,

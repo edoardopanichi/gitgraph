@@ -326,3 +326,74 @@ def test_open_file_rules(work, monkeypatch):
     assert calls[-1] == (("startfile", os.path.realpath(str(work.path / "pic.png"))) if os.name == "nt" else
                          (["open", os.path.realpath(str(work.path / "pic.png"))] if sys.platform == "darwin"
                           else ["xdg-open", os.path.realpath(str(work.path / "pic.png"))]))
+
+
+def test_open_file_never_feeds_odd_names_to_a_batch_file(work, monkeypatch):
+    # cmd.exe would run "&calc&" from a file name passed unquoted to code.cmd
+    calls = []
+    monkeypatch.setenv("GITGRAPH_EDITOR", "C:/tools/edit.cmd" if os.name == "nt" else "/usr/bin/edit.cmd")
+    write(work, "x&ver&.txt", "text\n")
+    gitops.open_file(str(work.path), "x&ver&.txt", launcher=calls.append)
+    if os.name == "nt":
+        assert calls[-1][0] == "notepad.exe"
+    else:
+        assert calls[-1][0].endswith("edit.cmd")  # no cmd.exe outside Windows
+    write(work, "plain-name.txt", "text\n")
+    gitops.open_file(str(work.path), "plain-name.txt", launcher=calls.append)
+    assert calls[-1][0].endswith("edit.cmd")
+
+
+def test_open_file_shows_unknown_binaries_in_their_folder(work):
+    calls = []
+    (work.path / "thing.pif").write_bytes(b"MZ\x00\x00" * 10)
+    res = gitops.open_file(str(work.path), "thing.pif", launcher=calls.append)
+    assert "folder" in res["message"] and calls[-1][0] in ("explorer.exe", "open", "xdg-open")
+    assert calls[-1] != ("startfile", os.path.realpath(str(work.path / "thing.pif")))
+
+
+def test_editor_command_with_a_quoted_path(monkeypatch):
+    monkeypatch.setenv("GITGRAPH_EDITOR", '"C:\\Program Files\\Ed\\ed.exe" --wait' if os.name == "nt"
+                       else "'/opt/my ed/ed' --wait")
+    ed = gitops._editor()
+    assert ed[0] in ("C:\\Program Files\\Ed\\ed.exe", "/opt/my ed/ed") and ed[1] == "--wait"
+
+
+def test_discard_after_rm_cached_restores_the_file(work):
+    # `git rm --cached a.txt`, file kept: one row, and discard brings HEAD's version back
+    write(work, "a.txt", "local edit\n")
+    work.git("rm", "-q", "--cached", "a.txt")
+    st = gitops.status(str(work.path))
+    rows = [f for f in st["files"] if f["path"] == "a.txt"]
+    assert len(rows) == 1 and rows[0]["alsoUntracked"] is True
+    gitops.discard(str(work.path), ["a.txt"], all_paths(work))
+    assert (work.path / "a.txt").read_text(encoding="utf-8") == "one\ntwo\n"
+    assert all_paths(work) == []
+
+
+def test_discard_of_an_add_add_conflict_goes_back_to_head(work):
+    work.git("switch", "-q", "-c", "other")
+    work.commit("other both", {"both.txt": "theirs\n"})
+    work.git("switch", "-q", "main")
+    work.commit("main both", {"both.txt": "ours\n"})
+    subprocess.run(["git", "-C", str(work.path), "merge", "-q", "other"], env=work.env,
+                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert files(gitops.status(str(work.path)))["both.txt"]["conflict"] is True
+    gitops.discard(str(work.path), ["both.txt"], all_paths(work))
+    assert (work.path / "both.txt").read_text(encoding="utf-8") == "ours\n"
+    assert "both.txt" not in all_paths(work)
+
+
+def test_checkout_refuses_ref_names_that_look_like_options(work):
+    work.git("update-ref", "refs/heads/--orphan=evil", "HEAD")
+    with pytest.raises(gitops.OpError, match="starts with"):
+        gitops.checkout(str(work.path), ref="refs/heads/--orphan=evil")
+    assert (work.path / "a.txt").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_new_symlink_diff_shows_the_link_not_the_target(work, tmp_path):
+    secret = tmp_path / "secret.txt"
+    secret.write_text("do not show\n", encoding="utf-8")
+    os.symlink(str(secret), str(work.path / "link"))
+    res = gitops.worktree_diff(str(work.path), "link")
+    assert "do not show" not in res["text"] and str(secret) in res["text"]

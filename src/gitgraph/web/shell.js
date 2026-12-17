@@ -102,6 +102,15 @@
     return null;
   }
 
+  // only known settings with valid values are passed on to the other tabs
+  function cleanPrefs(p) {
+    var out = {};
+    if (p.theme === 'light' || p.theme === 'dark' || p.theme === null) out.theme = p.theme;
+    if (p.diffMode === 'inline' || p.diffMode === 'split') out.diffMode = p.diffMode;
+    if (p.graphW === null || (typeof p.graphW === 'number' && p.graphW >= 40 && p.graphW <= 4000)) out.graphW = p.graphW;
+    return out;
+  }
+
   function step(dir) {
     if (tabs.length < 2) return;
     var i = tabs.indexOf(active);
@@ -131,12 +140,13 @@
         break;
       case 'prefs': // one tab changed a setting: the others follow
         if (m.prefs && typeof m.prefs === 'object') {
-          applyTheme(m.prefs.theme);
-          tabs.forEach(function (t) { if (t !== tab) post(t, { gitgraph: 'prefs', prefs: m.prefs }); });
+          var p = cleanPrefs(m.prefs);
+          applyTheme(p.theme);
+          tabs.forEach(function (t) { if (t !== tab) post(t, { gitgraph: 'prefs', prefs: p }); });
         }
         break;
-      case 'key':
-        shortcut(String(m.key), !!m.shift);
+      case 'key': // only the tab on screen has the keyboard
+        if (tab === active) shortcut(String(m.key), !!m.shift);
         break;
     }
   });
