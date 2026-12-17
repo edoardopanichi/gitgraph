@@ -220,3 +220,13 @@ def test_hand_over_speaks_the_singleton_socket(tmp_path):
             assert got == [b"START\0/work\0chromium\0--app=http://x/"]
     finally:
         shutil.rmtree(short, ignore_errors=True)
+
+
+def test_main_browser_is_found_in_a_rewritten_command_line():
+    flag = "--user-data-dir=/c/browser-profile"
+    # Chromium on Linux rewrites /proc/<pid>/cmdline as one space-joined string
+    assert appwindow.is_main_browser("/opt/chrome --app=x --user-data-dir=/c/browser-profile --no-first-run", flag)
+    assert appwindow.is_main_browser("/opt/chrome --app=x --user-data-dir=/c/browser-profile", flag)
+    assert not appwindow.is_main_browser("/opt/chrome --type=renderer --user-data-dir=/c/browser-profile", flag)
+    assert not appwindow.is_main_browser("/opt/chrome --user-data-dir=/c/browser-profile2", flag)
+    assert not appwindow.is_main_browser("/opt/chrome --user-data-dir=/c", flag)

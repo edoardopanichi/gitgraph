@@ -129,6 +129,16 @@ def process_started(pid: int) -> Optional[float]:
     return None
 
 
+def is_main_browser(command: str, flag: str) -> bool:
+    """Whether ``command`` (arguments joined by spaces) is a browser main process with ``flag``.
+
+    Joined, because Chromium on Linux rewrites its /proc cmdline as one space-separated
+    string; the flag must still be a whole argument (not the start of a longer path).
+    """
+    text = " " + command.strip() + " "
+    return (" " + flag + " ") in text and " --type=" not in text
+
+
 def browser_pids(profile: str) -> List[int]:
     """Main processes of the browser running with ``profile`` (helpers have ``--type=``)."""
     flag = "--user-data-dir=" + profile
@@ -154,11 +164,10 @@ def browser_pids(profile: str) -> List[int]:
                 continue
             try:
                 with open("/proc/%s/cmdline" % name, "rb") as fh:
-                    args = fh.read().split(b"\0")
+                    raw = fh.read()
             except OSError:
                 continue
-            argv = [a.decode("utf-8", "replace") for a in args]
-            if flag in argv and not any(a.startswith("--type=") for a in argv):
+            if is_main_browser(raw.replace(b"\0", b" ").decode("utf-8", "replace"), flag):
                 out.append(int(name))
         return out
     try:
@@ -168,7 +177,7 @@ def browser_pids(profile: str) -> List[int]:
         return []
     for line in res.stdout.decode("utf-8", "replace").splitlines():
         pid, _, cmd = line.strip().partition(" ")
-        if pid.isdigit() and flag in cmd and "--type=" not in cmd:
+        if pid.isdigit() and is_main_browser(cmd, flag):
             out.append(int(pid))
     return out
 
