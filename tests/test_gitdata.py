@@ -375,3 +375,48 @@ def test_reftable_signature_and_head(tmp_path):
     r.git("checkout", "-q", "alias")
     assert gitdata.repo_signature(str(path)) != before
     assert gitdata.refs_and_head(str(path))[1] == {"sha": sha, "ref": "refs/heads/alias"}
+
+
+def test_head_info_matches_the_two_call_answer(repo, make_repo, empty_repo):
+    """The one-call head_info gives the same answer as asking separately, for every HEAD shape."""
+    def same(path):
+        assert gitdata.head_info(str(path)) == gitdata._head_info_slow(str(path))
+        return gitdata.head_info(str(path))
+
+    assert same(repo.path) == {"sha": repo.shas["merge"], "ref": "refs/heads/main"}
+    assert same(empty_repo.path) == {"sha": None, "ref": "refs/heads/main"}  # unborn
+    wt = repo.path.parent / "linked"
+    repo.git("worktree", "add", "-q", str(wt), "wip")
+    assert same(wt) == {"sha": repo.shas["w1"], "ref": "refs/heads/wip"}  # linked worktree
+    bare = make_repo("bare", bare=True)
+    bare.git("fetch", "-q", str(repo.path), "main:main")
+    bare.git("symbolic-ref", "HEAD", "refs/heads/main")
+    assert same(bare.path) == {"sha": repo.shas["merge"], "ref": "refs/heads/main"}
+    repo.git("checkout", "-q", "--orphan", "fresh")  # orphan: unborn, other branches exist
+    assert same(repo.path) == {"sha": None, "ref": "refs/heads/fresh"}
+    repo.git("checkout", "-q", "-f", "--detach", "main")
+    assert same(repo.path) == {"sha": repo.shas["merge"], "ref": None}
+
+
+def test_find_repo_worktree_and_git_dir_of_worktree(repo):
+    wt = repo.path.parent / "linked wt"
+    repo.git("worktree", "add", "-q", str(wt), "wip")
+    assert gitdata.find_repo(str(wt / ".")) == os.path.normpath(str(wt.resolve()))
+    assert gitdata.find_repo(str(repo.path / ".git" / "refs")) == os.path.normpath(str((repo.path / ".git").resolve()))
+
+
+def test_log_scopes_naming_head_work_without_commits(empty_repo, repo):
+    for scope in ("all", "local", "head"):
+        args = gitdata.log_args(scope=scope)
+        assert "--ignore-missing" in args
+        out = subprocess.run(gitdata.git_cmd(str(empty_repo.path), args), stdout=subprocess.PIPE)
+        assert out.returncode == 0 and out.stdout == b""
+    # a named ref that vanished must still fail
+    args = gitdata.log_args(scope="refs", refs=["refs/heads/gone"])
+    assert "--ignore-missing" not in args
+    assert subprocess.run(gitdata.git_cmd(str(repo.path), args), stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE).returncode != 0
+
+
+def test_git_runs_with_block_buffered_output():
+    assert gitdata._env()["GIT_FLUSH"] == "0"

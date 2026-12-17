@@ -20,7 +20,7 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, gitdata, gitops
@@ -62,8 +62,8 @@ class Lifetime:
     ``auto_exit=False`` disables all of this (serve until Ctrl+C).
     """
 
-    def __init__(self, auto_exit: bool = True, startup_timeout_s: float = 60.0, grace_s: float = 4.0,
-                 idle_s: float = 1800.0):
+    def __init__(self, auto_exit: bool = True, startup_timeout_s: float = 60.0, grace_s: float = 1.0,
+                 idle_s: float = 20.0):
         self.auto_exit = auto_exit
         self.startup_timeout_s = startup_timeout_s
         self.grace_s = grace_s
@@ -302,6 +302,7 @@ class GitGraphServer(ThreadingHTTPServer):
         self._launch_lock = threading.Lock()
         self.launch_file: Optional[str] = None  # private redirect page handed to the browser
         self._first_meta: Optional[Tuple[float, Dict[str, object]]] = None
+        self._known_refs: FrozenSet[str] = frozenset()  # full ref names from the last list_refs
         self._first_meta_done = threading.Event()
         self._warming = False
         # Window sharing: a later gitgraph adds its page as a tab to this server's
@@ -346,6 +347,7 @@ class GitGraphServer(ThreadingHTTPServer):
         it is then announced to the page, never missed."""
         signature = signature or self.watcher.current()
         refs, head = gitdata.refs_and_head(self.repo)
+        self._known_refs = frozenset(r.full for r in refs)  # for api/log?ref= checks
         return {
             "version": __version__,
             "repo": _repo_name(self.repo),
@@ -356,6 +358,19 @@ class GitGraphServer(ThreadingHTTPServer):
             "signature": signature,
             "avatars": self.avatar_service() is not None,
         }
+
+    def list_refs(self) -> List[gitdata.Ref]:
+        """``gitdata.list_refs``, remembering the names for validating ``api/log?ref=``."""
+        refs = gitdata.list_refs(self.repo)
+        self._known_refs = frozenset(r.full for r in refs)
+        return refs
+
+    def known_refs(self, wanted: List[str]) -> bool:
+        """Whether every name in ``wanted`` is a drawn ref (asks git again on a miss)."""
+        if all(r in self._known_refs for r in wanted):
+            return True
+        self.list_refs()
+        return all(r in self._known_refs for r in wanted)
 
     def warm_up(self) -> None:
         """Start the default walk after taking the watcher baseline, before metadata."""
@@ -487,7 +502,7 @@ class GitGraphServer(ThreadingHTTPServer):
 
         def watchdog() -> None:
             while True:
-                time.sleep(0.5)
+                time.sleep(0.25)
                 if self.lifetime.should_exit():
                     self.shutdown()
                     return
@@ -877,24 +892,21 @@ class Handler(BaseHTTPRequestHandler):
         scope = (q.get("scope") or [srv.defaults["scope"]])[-1]
         wanted = q.get("ref") or []
         if scope == "refs":
-            known = {r.full for r in gitdata.list_refs(srv.repo)}
-            bad = [r for r in wanted if r not in known]
-            if bad or not wanted:
-                raise ValueError("unknown ref: %s" % (bad[0] if bad else "(none)"))
+            # names the page got from api/meta: checked against git's own list (cached)
+            if not wanted or not srv.known_refs(wanted):
+                bad = [r for r in wanted if r not in srv._known_refs]
+                raise ValueError("unknown ref: %s" % (bad or wanted or ["(none)"])[0])
         try:
             max_count = int((q.get("max") or [str(srv.defaults["maxCount"])])[-1])
         except ValueError:
             raise ValueError("bad max") from None
-        # Branch scopes tolerate an unborn HEAD. Only HEAD alone needs a
-        # separate check, otherwise git would default to the missing revision.
-        has_head = scope != "head" or gitdata.head_info(srv.repo, unmarked=True)["sha"] is not None
+        # no need to ask whether HEAD exists: log_args passes --ignore-missing
         args = gitdata.log_args(
             order=order,
             scope=scope,
             refs=wanted,
             remotes=_flag(q, "remotes", bool(srv.defaults["remotes"])),
             tags=_flag(q, "tags", bool(srv.defaults["tags"])),
-            has_head=has_head,
             max_count=max(0, max_count),
         )
         if not args:

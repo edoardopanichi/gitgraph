@@ -102,11 +102,20 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .repo-name { font-weight: 650; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
 .repo-head { font-family: var(--mono); font-size: 12px; color: var(--fg-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
 .controls { display: flex; align-items: center; gap: 8px; }
-.select select {
-  height: 30px; padding: 0 28px 0 10px; border-radius: 8px; border: 1px solid var(--border-strong);
-  background: var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238a93a3' stroke-width='2.5' stroke-linecap='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 8px center / 14px;
-  appearance: none; -webkit-appearance: none; max-width: 230px; cursor: pointer;
+/* picker: "Show in graph" buttons for the usual main lines */
+.picker-quick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px; flex: none; border-bottom: 1px solid var(--border); }
+.picker-quick[hidden] { display: none; }
+.pick-quick-label { font-size: 11px; color: var(--fg-muted); margin-right: 2px; }
+.pick-pill {
+  display: inline-flex; align-items: center; gap: 5px; height: 24px; max-width: 100%; padding: 0 9px; border-radius: 999px;
+  font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
+  color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, var(--bg)); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--bg));
 }
+.pick-pill.head { color: var(--add); background: color-mix(in srgb, var(--add) 9%, var(--bg)); border-color: color-mix(in srgb, var(--add) 40%, var(--bg)); }
+.pick-pill span { overflow: hidden; text-overflow: ellipsis; }
+.pick-pill svg { flex: none; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2.2; }
+.pick-pill:hover { filter: brightness(.96); }
+.pick-pill[aria-pressed="true"] { box-shadow: inset 0 0 0 1px currentColor; }
 .segmented { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; height: 30px; }
 .segmented button { border: 0; background: var(--bg); padding: 0 11px; cursor: pointer; color: var(--fg-soft); }
 .segmented button + button { border-left: 1px solid var(--border-strong); }

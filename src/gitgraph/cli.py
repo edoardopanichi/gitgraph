@@ -271,7 +271,7 @@ def serve(args: argparse.Namespace, repo: str) -> int:
     if args.no_open:
         opened.set()
     else:
-        from .browser import (can_use_launch_file, file_url, find_chromium, open_ui, write_launch_file,
+        from .browser import (can_use_launch_file, file_url, find_app_browser, open_ui, write_launch_file,
                               write_window_file)
 
         tab_idle_s = server.lifetime.idle_s
@@ -294,7 +294,7 @@ def serve(args: argparse.Namespace, repo: str) -> int:
             server.lifetime.idle_s = server.lifetime.grace_s
         mode = "tab" if args.tab else "app"
         app_url = None
-        if mode == "app" and find_chromium():
+        if mode == "app" and find_app_browser():
             # this window takes later gitgraphs as tabs (written before the browser starts,
             # so two launches at the same moment find each other)
             server.app_mode = True

@@ -28,6 +28,7 @@ GITGRAPH_SHOTS=/tmp/shots .venv/bin/python -m pytest tests/test_ui.py   # keep U
 | `tests/test_ui_v2.py` | real headless Chrome: commit and publish, discard and stash, labels / stacked label / label menu / picker checkout, refused checkout, details tree and diff (and no sideways jump), the tabbed window with a second gitgraph killed |
 | `tests/js/tree.test.js`, `diff.test.js` | file tree grouping and the diff parser / inline and split rendering |
 | `tests/test_large_repo.py` | **standard large-repo check** (opt-in, `pytest -m large`): clones git/git and drives every feature on 86k commits, with timings and the audit |
+| `tests/bench.py` | not a test: times every phase and counts git processes, to compare two checkouts (see section 6) |
 
 Run the large-repository check before every release and after any change to loading, layout,
 drawing or labels (CI runs it on tags):
@@ -37,11 +38,14 @@ pytest -m large -v -s                                   # clones git/git to a te
 GITGRAPH_LARGE_REPO=/path/to/git pytest -m large -v -s  # reuse a clone you keep
 ```
 
-It prints the timings (reference on a 2024 laptop: first rows ~0.6 s, fully loaded ~2.7 s for
-86,446 commits / 282 lanes) - compare them on each OS.
+It prints the timings (reference on a 2024 laptop: first rows ~0.4 s, fully loaded ~1.5 s for
+86,479 commits / 282 lanes) - compare them on each OS.
 
 `test_ui.py` needs Node.js >= 20 and a Chromium browser (`GITGRAPH_TEST_CHROME=<path>` to choose
 one). It is skipped otherwise; check the `-rs` summary so a skip is not mistaken for a pass.
+Without `GITGRAPH_TEST_CHROME` it takes the browser gitgraph itself would use, so a
+`GITGRAPH_BROWSER` exported in your shell (for example a fake one, to keep windows from opening)
+makes every UI test fail with "chrome did not start": unset it, the tests set their own.
 
 ## 2. Techniques that found real bugs (reuse them)
 
@@ -83,6 +87,10 @@ one). It is skipped otherwise; check the `-rs` summary so a skip is not mistaken
 - `git stash push` with `GIT_LITERAL_PATHSPECS=1` leaves untracked files behind: gitgraph
   stashes with `:(literal)` pathspecs instead (covered by `test_gitops.py`).
 - No fixed sleeps for readiness: poll for a condition (`"until"` steps in `cdp.mjs`).
+- Resize the window inside a plan with a `{"resize": [w, h]}` step (`cdp.mjs`): layout bugs that
+  only show after a resize (row pool, picker position) need it.
+- Speed work: count git processes, not just milliseconds (`test_server.py::test_git_process_counts`);
+  each one costs ~15 ms on macOS and Linux and ~60 ms on Windows.
 
 ## 3. Manual checklist (do these by hand on each OS)
 
@@ -92,11 +100,18 @@ one). It is skipped otherwise; check the `-rs` summary so a skip is not mistaken
       **Ctrl+C in that terminal** ends it, **closing the window** ends it (prompt comes back).
 - [ ] `gitgraph --detach`: the prompt returns at once, **no console window appears**, closing the
       window ends the background process (check the process list).
-- [ ] `gitgraph --tab`: opens in the default browser; works; closing the tab ends it after ~4 s.
+- [ ] `gitgraph --tab`: opens in the default browser; works; closing the tab ends it after ~1 s.
 - [ ] No other browser installed (rename Chrome/Edge temporarily or `GITGRAPH_BROWSER=none-x`):
       falls back to a tab.
+- [ ] Default browser: set it to Edge or Brave with Chrome installed: the app window is that
+      browser, not Chrome. Set it to Firefox (or Safari) with Chrome installed: macOS opens a tab
+      in the default browser; Windows and Linux still open the Chrome app window.
+- [ ] `--tab`: quit the whole browser: gitgraph exits ~20 s later.
+- [ ] Reload the app window and a tab (Ctrl+R / F5), also on a large repository: the page comes
+      back; gitgraph must not exit during the reload (1 s grace).
 - [ ] Hover a dot (tooltip with the full message), click (details with files), search, `?` help,
-      theme toggle, Date/Topo, Remotes/Tags, the ref dropdown, resize the window to ~540 px.
+      theme toggle, Date/Topo, Remotes/Tags, the branch picker (`b`, type, Enter; the "Show in
+      graph" buttons), resize the window to ~540 px.
 - [ ] Commit / switch branch in another terminal while the window is open: it refreshes by itself.
 - [ ] The window opens maximized (Windows, Linux) or at 1440x900 (macOS).
 - [ ] A second `gitgraph` in another repo adds a tab to the open window; killing that process
@@ -294,8 +309,15 @@ Checked by hand or by script:
   (own session); exits 4.7 s after the window closes.
 - `--tab` through `BROWSER="google-chrome --user-data-dir=... %s"`: the page is served while
   the `$BROWSER` command blocks; closing the tab ends gitgraph 4.4 s later (bye beacon).
-  Quitting the whole browser sends no bye: the server stays 30 min, as designed for tabs.
+  Quitting the whole browser sends no bye: the server stayed 30 min, as designed for tabs then
+  (now 20 s).
 - Snap Firefox (`BROWSER=firefox`, not running): cold start, graph requested after 2.9 s.
+- Default browser (2026/11/30, Chrome 158 .deb, snap Firefox 159): with the default simulated
+  through `XDG_CONFIG_HOME`/`mimeapps.list`, both `google-chrome.desktop` and
+  `firefox_firefox.desktop` open the Chrome app window; it exits 4.3 s after the window closes.
+- `--tab` lifetime: closing the tab ends gitgraph after 4.6 s; killing Chrome or Firefox after
+  20.6-20.7 s. A tab in the background (Chrome, snap Firefox) or a minimized Chrome window kept
+  its connection for 5.5 min: no "server stopped" when coming back.
 - Live refresh on an 11k-commit / 5.5k-ref repository: commit, branch, checkout, tag reach the
   page in 1.0-1.5 s; the idle watcher uses ~1.5 % of one core (~1.2 % on git/git).
 - Smoothness in headless Chrome on git/git and llama.cpp: scrolling, sideways scrolling and
@@ -325,10 +347,19 @@ git 2.25 (old LTS; CI covers the oldest available Python), read-only or NFS home
 
 | Case | Result |
 | --- | --- |
-| git/git, 86k commits, 282 lanes | first rows immediately, full load ~2.4 s (git log ~1.1 s) |
+| git/git, 86k commits, 282 lanes | first rows ~0.3 s, full load ~1.4 s (git log alone ~1.0 s) |
 | Layout of 200k synthetic commits with 21k open branches | ~0.43 s |
 | 50k branch tips on one commit | 0.7 MiB of checkpoints, 0.1 s |
 | `gitgraph` command until the window is requested | ~0.3 s |
 
 Compare against these on the other systems; a large gap points at the platform (process
 spawning on Windows is much slower, for instance).
+
+To compare two versions phase by phase (start, api/meta, api/log, refresh poll, page load,
+scroll, search, reload, git process counts), run the same script against both trees:
+
+```sh
+git worktree add /tmp/gg-main main
+python tests/bench.py /tmp/gg-main /path/to/git . --runs 5 --out before.json
+python tests/bench.py .            /path/to/git . --runs 5 --out after.json
+```

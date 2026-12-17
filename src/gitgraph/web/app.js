@@ -319,6 +319,7 @@
       shas: [], parents: [], subj: [], author: [], email: [], ct: [], at: [],
       headRow: -1,
       matches: [], matchFlag: new Uint8Array(1024), matchQuery: '',
+      hay: [], // per row: lower-cased subject, author and e-mail, made by the first search
       done: false, ended: false, error: null, loadMs: 0,
     };
   }
@@ -1273,25 +1274,30 @@
     rowsEl.style.left = left + 'px';
     splitter.style.left = left + 'px';
     var count = D.n ? Math.min(visibleRows() + 1, D.n - S.first) : 0;
-    while (rowPool.length < count) {
+    while (count && rowPool.length < visibleRows() + 1) { // made on the first rows to show
       var el = document.createElement('div');
       el.className = 'row';
+      el.style.display = 'none';
       rowsEl.appendChild(el);
       rowPool.push(el);
     }
+    // Each row always uses the same pooled element (row mod pool size), so a
+    // scroll rebuilds only the rows that came into view, not every visible one.
+    var size = rowPool.length;
     var styleKey = S.query + '|' + S.theme;
-    for (var k = 0; k < rowPool.length; k++) {
+    var last = S.first + count - 1;
+    for (var k = 0; k < size; k++) {
       var el2 = rowPool[k];
-      if (k >= count) { if (el2.style.display !== 'none') el2.style.display = 'none'; continue; }
-      var r = S.first + k;
-      el2.style.display = '';
+      var r = S.first + ((k - S.first % size) + size) % size; // the row slot k shows, if any
+      if (r > last) { if (el2.style.display !== 'none') el2.style.display = 'none'; continue; }
+      if (el2.style.display === 'none') el2.style.display = '';
       el2.style.transform = 'translateY(' + (r * ROW_H - S.top) + 'px)';
       var key = r + '|' + styleKey + '|' + D.shas[r];
       if (rowContentKey[k] !== key) {
         rowContentKey[k] = key;
         el2.innerHTML = rowHtml(r);
-        el2.dataset.row = r;
       }
+      if (el2.dataset.row !== String(r)) el2.dataset.row = r;
       var cls = 'row' + (D.parents[r].length > 1 ? ' merge' : '') + (r === S.selected ? ' selected' : '') +
         (D.matchFlag[r] ? ' match' : '') + (r === S.hoverRow ? ' hover' : '');
       if (el2.className !== cls) el2.className = cls;
@@ -1717,6 +1723,7 @@
 
   // keyboard
   document.addEventListener('keydown', function (e) {
+    if (e.defaultPrevented) return; // handled where it happened (the branch picker)
     var tag = (e.target && e.target.tagName) || '';
     var typing = tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
     if (typing && e.key === 'Escape' && changes.isOpen() && changesEl.contains(e.target)) { closeChanges(); return; }
@@ -1798,10 +1805,9 @@
   var searchTimer = 0;
   function testMatch(d, r) {
     var q = S.query;
-    var hit = d.subj[r].toLowerCase().indexOf(q) !== -1 ||
-      d.author[r].toLowerCase().indexOf(q) !== -1 ||
-      d.email[r].toLowerCase().indexOf(q) !== -1 ||
-      (q.length >= 4 && d.shas[r].indexOf(q) === 0);
+    var hay = d.hay[r];
+    if (hay === undefined) hay = d.hay[r] = (d.subj[r] + '\n' + d.author[r] + '\n' + d.email[r]).toLowerCase();
+    var hit = hay.indexOf(q) !== -1 || (q.length >= 4 && d.shas[r].indexOf(q) === 0);
     if (!hit) {
       var refs = labelRefs(d.shas[r]);
       if (refs) for (var i = 0; i < refs.length; i++) if (refs[i].name.toLowerCase().indexOf(q) !== -1) { hit = true; break; }
@@ -1912,6 +1918,7 @@
     }
     scopeSel.value = S.opts.scope;
   }
+  scopeSel.addEventListener('change', function () { S.opts.scope = scopeSel.value; syncControls(); load(false); viewport.focus(); });
 
   document.querySelectorAll('.segmented button').forEach(function (b) {
     b.addEventListener('click', function () {
@@ -1923,7 +1930,6 @@
   });
   $('toggle-remotes').addEventListener('click', function () { S.opts.remotes = !S.opts.remotes; syncControls(); load(true); });
   $('toggle-tags').addEventListener('click', function () { S.opts.tags = !S.opts.tags; syncControls(); load(true); });
-  scopeSel.addEventListener('change', function () { S.opts.scope = scopeSel.value; syncControls(); load(false); viewport.focus(); });
 
   // ------------------------------------------------- branch and tag picker
   // A popover over the hidden <select>: filter box, All / Branches / Tags, the
@@ -1972,6 +1978,27 @@
     pick.count = idx;
     return html;
   }
+  // main, master, development, dev: the local branch, else a remote copy (origin first)
+  var QUICK_NAMES = ['main', 'master', 'development', 'dev'];
+  function quickHtml() {
+    if (pick.q || pick.kind === 'tags') return '';
+    var refs = S.meta.refs, out = [];
+    QUICK_NAMES.forEach(function (name) {
+      var local = null, remote = null;
+      refs.forEach(function (r) {
+        if (r.kind === 'head' && r.name === name) local = r;
+        if (r.kind === 'remote' && r.name.slice(r.name.indexOf('/') + 1) === name &&
+            (!remote || (r.name.indexOf('origin/') === 0 && remote.name.indexOf('origin/') !== 0))) remote = r;
+      });
+      var r = local || remote;
+      if (!r) return;
+      var value = 'ref:' + r.full;
+      out.push('<button type="button" class="pick-pill ' + r.kind + '" data-scope="' + esc(value) + '" aria-pressed="' +
+        (S.opts.scope === value) + '" title="Draw only ' + esc(r.name) + ' and its history (nothing is checked out)">' +
+        iconFor(r.kind) + '<span>' + esc(r.name) + '</span></button>');
+    });
+    return out.length ? '<span class="pick-quick-label">Show in graph</span>' + out.join('') : '';
+  }
   function openPicker() {
     if (!S.meta) return;
     if (UI.popoverOpen() && UI.popoverOpen().anchor === picker) { UI.closePopover(); return; }
@@ -1982,12 +2009,22 @@
       '<div class="pk-top"><input type="search" class="pk-filter" placeholder="Filter branches and tags" aria-label="Filter branches and tags" autocomplete="off" spellcheck="false">' +
       '<div class="segmented small" role="group" aria-label="Kind">' + kinds.map(function (k) {
         return '<button type="button" data-kind="' + k[0] + '" aria-pressed="' + (pick.kind === k[0]) + '">' + k[1] + '</button>';
-      }).join('') + '</div></div><div class="pk-list" role="listbox">' + pickerRows() + '</div>',
+      }).join('') + '</div></div><div class="picker-quick" role="group" aria-label="Show in graph"></div>' +
+      '<div class="pk-list" role="listbox">' + pickerRows() + '</div>',
       { cls: 'picker-pop', role: 'dialog', onClose: function () { picker.setAttribute('aria-expanded', 'false'); } });
     picker.setAttribute('aria-expanded', 'true');
     var input = pop.el.querySelector('.pk-filter');
     var listEl = pop.el.querySelector('.pk-list');
-    function redraw() { listEl.innerHTML = pickerRows(); var a = listEl.querySelector('.active'); if (a) a.scrollIntoView({ block: 'nearest' }); }
+    var quickEl = pop.el.querySelector('.picker-quick');
+    function redraw() {
+      quickEl.innerHTML = quickHtml();
+      quickEl.hidden = !quickEl.innerHTML;
+      listEl.innerHTML = pickerRows();
+      var a = listEl.querySelector('.active');
+      if (a) a.scrollIntoView({ block: 'nearest' });
+    }
+    quickEl.innerHTML = quickHtml();
+    quickEl.hidden = !quickEl.innerHTML;
     input.focus();
     input.addEventListener('input', function () { pick.q = input.value.trim(); pick.active = pick.q ? 0 : -1; redraw(); });
     input.addEventListener('keydown', function (e) {
@@ -2275,7 +2312,7 @@
   // test/debug hook (used by the automated UI checks)
   window.__gitgraph = {
     state: S, select: select, selectSha: selectSha, showTooltip: showTooltip, X: X, Y: Y, render: render,
-    changes: changes, openChanges: openChanges, openPicker: openPicker, prefs: prefs, refreshStatus: refreshStatus,
+    changes: changes, openChanges: openChanges, openPicker: openPicker, prefs: prefs, refreshStatus: refreshStatus, reload: reloadAll,
     data: function () { return D; },
     dot: function (r) { // client coordinates of a commit dot
       var rect = bodyEl.getBoundingClientRect();

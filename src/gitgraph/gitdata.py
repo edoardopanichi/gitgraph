@@ -31,6 +31,10 @@ _GIT_ENV = {
     "LC_ALL": "C",
     # partial clones: never fetch missing objects over the network (git >= 2.44)
     "GIT_NO_LAZY_FETCH": "1",
+    # git flushes stdout after every commit when it is a pipe: ~80,000 tiny writes for
+    # git/git, which the page then receives as ~30,000 network reads (twice the load time).
+    # Every caller reads to EOF, so full stdio blocks change nothing else.
+    "GIT_FLUSH": "0",
 }
 # Config overrides that would otherwise change the machine-readable output.
 _GIT_CONFIG = (
@@ -129,6 +133,32 @@ def find_repo(path: str) -> str:
     """Return the work tree root (or the git dir of a bare repo) for ``path``."""
     if not os.path.isdir(path):
         raise GitError("not a directory: %s" % path)
+    # One git call in the usual cases. git 2.24 prints only two lines for a bare repo or
+    # from inside .git; newer git fails on --show-toplevel there: then the two-call path.
+    try:
+        out = run_git(path, ["rev-parse", "--is-bare-repository", "--absolute-git-dir", "--show-toplevel"])
+    except GitError:
+        out = None
+    if out is not None:
+        lines = out.decode("utf-8", "replace").split("\n")  # paths may end in spaces: no strip()
+        if lines and lines[-1] == "":
+            lines.pop()
+        bare = lines[0].strip() if lines else ""
+        git_dir = os.path.normpath(lines[1].rstrip("\r")) if len(lines) >= 2 and lines[1] else ""
+        if git_dir and len(lines) == 3 and bare == "false" and lines[2].rstrip("\r"):
+            return os.path.normpath(lines[2].rstrip("\r"))  # git prints C:/x/y on Windows
+        if git_dir and len(lines) == 2 and bare in ("true", "false"):
+            return git_dir  # a bare repo, or run from inside the .git directory of a work tree
+    return _find_repo_slow(path)
+
+
+def _find_repo_slow(path: str) -> str:
+    out = run_git(path, ["rev-parse", "--is-bare-repository", "--absolute-git-dir"])
+    # git ends each value with "\n"; paths may legitimately end in spaces
+    lines = out.decode("utf-8", "replace").split("\n")
+    git_dir = os.path.normpath(lines[1].rstrip("\r")) if len(lines) >= 2 and lines[1] else ""
+    if lines and lines[0].strip() == "true" and git_dir:
+        return git_dir
     try:
         top = run_git(path, ["rev-parse", "--show-toplevel"])
     except GitError:
@@ -221,6 +251,22 @@ def _peel_to_commits(repo: str, refnames: List[str]) -> Dict[str, str]:
 
 def head_info(repo: str, *, unmarked: bool = False) -> Dict[str, Optional[str]]:
     """Return ``{"sha": ..., "ref": "refs/heads/x" | None}``; sha is None when unborn."""
+    # One call for a branch or a detached HEAD: "<sha>\nrefs/heads/x\n" or "<sha>\nHEAD\n".
+    try:
+        out = run_git(repo, ["rev-parse", "HEAD^{commit}", "--symbolic-full-name", "HEAD"])
+    except GitError:
+        out = None  # unborn (or something unusual): ask the two questions separately
+    if out is not None:
+        lines = out.decode("utf-8", "replace").replace("\r", "").split("\n")
+        if len(lines) == 3 and lines[2] == "" and SHA_RE.match(lines[0]) and len(lines[0]) >= 40:
+            if lines[1] == "HEAD":
+                return {"sha": lines[0], "ref": None}
+            if lines[1].startswith("refs/"):
+                return {"sha": lines[0], "ref": lines[1]}
+    return _head_info_slow(repo, unmarked)
+
+
+def _head_info_slow(repo: str, unmarked: bool = False) -> Dict[str, Optional[str]]:
     sha: Optional[str]
     try:
         sha = run_git(repo, ["rev-parse", "--verify", "-q", "HEAD^{commit}"]).decode().strip() or None
@@ -276,7 +322,9 @@ def log_args(
 
     ``scope`` is ``all`` (branches + optional remotes/tags + HEAD), ``local``
     (local branches + HEAD), ``head`` (HEAD only) or ``refs`` (the given full
-    ref names, which the caller must have validated).
+    ref names, which the caller must have validated). ``has_head=False`` leaves HEAD out
+    (a repository without commits); the server does not need it: all/local/head pass
+    ``--ignore-missing``, which lets git skip a HEAD that does not exist yet.
     """
     if order not in ORDERS:
         raise ValueError("bad order: %r" % order)
@@ -305,6 +353,10 @@ def log_args(
         raise ValueError("bad scope: %r" % scope)
     if not revs:
         return []
+    if scope != "refs":
+        # HEAD may not exist (no commits yet): skip it instead of failing, so the caller
+        # need not ask git first. Not for named refs: a vanished ref must still fail.
+        args.append("--ignore-missing")
     return args + revs + ["--"]
 
 
