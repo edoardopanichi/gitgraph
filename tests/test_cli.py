@@ -178,6 +178,8 @@ def test_snap_detection(tmp_path, monkeypatch):
 def test_app_window_argv():
     argv = browser.app_window_argv("/bin/chrome", "http://127.0.0.1:1/t/")
     assert argv[0] == "/bin/chrome"
+    assert {"--disable-extensions", "--disable-background-networking", "--disable-component-update",
+            "--disable-default-apps"}.issubset(argv)
     assert "--app=http://127.0.0.1:1/t/" in argv
     assert any(a.startswith("--user-data-dir=") and "gitgraph" in a for a in argv)
 

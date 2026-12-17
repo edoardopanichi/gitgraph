@@ -101,6 +101,12 @@
     return top;
   }
 
+  // Reuse the parent string already held by a child when its commit arrives.
+  Layout.prototype.canonicalSha = function (sha) {
+    var lanes = this.waiting.get(sha);
+    return lanes ? this.laneSha[lanes[0]] : sha;
+  };
+
   Layout.prototype._release = function (j) { // lane j becomes free
     this.laneSha[j] = '';
     this.activeSet.delete(j);
@@ -127,7 +133,7 @@
     }
     lanes.push('');
     this.laneColor.push(0);
-    this.laneEdges.push(null);
+    this.laneEdges.push([]);
     return lanes.length - 1;
   };
 
@@ -168,7 +174,8 @@
    * Returns the row. A commit seen twice is ignored (returns its old row).
    */
   Layout.prototype.add = function (sha, parents) {
-    if (this.index.has(sha)) return this.index.get(sha);
+    var previous = this.index.get(sha);
+    if (previous !== undefined) return previous;
     var row = this.n;
     var lastCp = this.cpRows.length ? this.cpRows[this.cpRows.length - 1] : -Infinity;
     if (row - lastCp >= Math.max(this.K, this.activeEdges >> 2)) this._snapshot(row);
@@ -197,8 +204,7 @@
         }
         this.activeEdges -= ids.length;
         lanes[j] = RESERVED;
-        this.activeSet.delete(j);
-        this.laneEdges[j] = null;
+        ids.length = 0; // keep the edge list for the next occupant of this lane
       }
       this.waiting.delete(sha);
     } else {
@@ -219,9 +225,11 @@
         lcolor = color;
         this._occupy(lane, p);
         this.laneColor[lane] = lcolor;
-        this.laneEdges[lane] = [];
         var w = this.waiting.get(p);
-        if (w) w.push(lane); else this.waiting.set(p, [lane]);
+        // Most commits simply continue one lane. Reuse its waiting list
+        // and keep it active instead of deleting and reinserting it.
+        if (w) w.push(lane);
+        else this.waiting.set(p, freed && freed.length === 1 ? freed : [lane]);
       } else {
         var existing = this.waiting.get(p);
         if (existing && existing.length) {
@@ -236,7 +244,6 @@
           lcolor = this._nextColor();
           this._occupy(lane, p);
           this.laneColor[lane] = lcolor;
-          this.laneEdges[lane] = [];
           this.waiting.set(p, [lane]);
           if (lane > this.maxCol) this.maxCol = lane;
         }

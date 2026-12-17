@@ -13,7 +13,7 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional, Sequence
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 #: One commit per line, fields separated by the ASCII unit separator.
 #: Fields: sha, parent shas, committer time, author time, author, email, subject.
@@ -86,23 +86,14 @@ def find_repo(path: str) -> str:
     """Return the work tree root (or the git dir of a bare repo) for ``path``."""
     if not os.path.isdir(path):
         raise GitError("not a directory: %s" % path)
-    out = run_git(path, ["rev-parse", "--is-bare-repository", "--absolute-git-dir"])
-    # git ends each value with "\n"; paths may legitimately end in spaces
-    lines = out.decode("utf-8", "replace").split("\n")
-    git_dir = os.path.normpath(lines[1].rstrip("\r")) if len(lines) >= 2 and lines[1] else ""
-    if lines and lines[0].strip() == "true" and git_dir:
-        return git_dir
     try:
-        top = run_git(path, ["rev-parse", "--show-toplevel"]).decode("utf-8", "replace").rstrip("\r\n")
+        top = run_git(path, ["rev-parse", "--show-toplevel"])
     except GitError:
-        top = ""
-    if not top and git_dir:
-        # run from inside the .git directory of a work tree: read it directly
-        return git_dir
-    if not top:
-        raise GitError("cannot find the repository root of %s" % path)
-    # git prints C:/x/y on Windows; use the platform's separators
-    return os.path.normpath(top)
+        top = b""  # bare repo or invoked inside .git
+    if not top.strip():
+        top = run_git(path, ["rev-parse", "--absolute-git-dir"])
+    # Git uses forward slashes even on Windows. Spaces can be part of the name.
+    return os.path.normpath(top.decode("utf-8", "replace").rstrip("\r\n"))
 
 
 def is_sha(value: str) -> bool:
@@ -129,24 +120,29 @@ _KIND_PREFIX = (
 
 def list_refs(repo: str) -> List[Ref]:
     """Branches, remote branches and tags that point (after peeling) at commits."""
-    fmt = "%(objectname)%00%(*objectname)%00%(*objecttype)%00%(objecttype)%00%(refname)%00%(symref)"
+    return _read_refs(repo)[0]
+
+
+def _read_refs(repo: str) -> Tuple[List[Ref], Optional[Ref]]:
+    fmt = "%(objectname)%00%(*objectname)%00%(*objecttype)%00%(objecttype)%00%(refname)%00%(symref)%00%(HEAD)"
+    current = None
     out = run_git(repo, ["for-each-ref", "--format=" + fmt, "refs/heads", "refs/remotes", "refs/tags"])
     refs: List[Ref] = []
     nested: List[str] = []  # tags of tags: %(*objectname) peels only one level
     entries = []
     for line in out.decode("utf-8", "replace").split("\n"):  # not splitlines(): U+2028 is valid in ref names
         parts = line.split("\0")
-        if len(parts) != 6:
+        if len(parts) != 7:
             continue
-        obj, peeled, peeled_type, obj_type, full, symref = parts
+        obj, peeled, peeled_type, obj_type, full, symref, marker = parts
         if symref:  # e.g. refs/remotes/origin/HEAD
             continue
         sha, typ = (peeled, peeled_type) if peeled else (obj, obj_type)
         if typ == "tag":
             nested.append(full)
-        entries.append((full, sha, typ))
+        entries.append((full, sha, typ, marker))
     resolved = _peel_to_commits(repo, nested) if nested else {}
-    for full, sha, typ in entries:
+    for full, sha, typ, marker in entries:
         if typ == "tag":
             sha, typ = resolved.get(full, ""), "commit" if full in resolved else typ
         if typ != "commit":
@@ -154,8 +150,18 @@ def list_refs(repo: str) -> List[Ref]:
         for prefix, kind in _KIND_PREFIX:
             if full.startswith(prefix):
                 refs.append(Ref(full[len(prefix):], full, kind, sha))
+                if marker == "*":
+                    current = refs[-1]
                 break
-    return refs
+    return refs, current
+
+
+def refs_and_head(repo: str) -> Tuple[List[Ref], Dict[str, Optional[str]]]:
+    """The usual attached HEAD is already present in for-each-ref."""
+    refs, current = _read_refs(repo)
+    if current is None:
+        return refs, head_info(repo, unmarked=True)
+    return refs, {"sha": current.sha, "ref": current.full}
 
 
 def _peel_to_commits(repo: str, refnames: List[str]) -> Dict[str, str]:
@@ -170,13 +176,15 @@ def _peel_to_commits(repo: str, refnames: List[str]) -> Dict[str, str]:
     return result
 
 
-def head_info(repo: str) -> Dict[str, Optional[str]]:
+def head_info(repo: str, *, unmarked: bool = False) -> Dict[str, Optional[str]]:
     """Return ``{"sha": ..., "ref": "refs/heads/x" | None}``; sha is None when unborn."""
     sha: Optional[str]
     try:
         sha = run_git(repo, ["rev-parse", "--verify", "-q", "HEAD^{commit}"]).decode().strip() or None
     except GitError:
         sha = None
+    if unmarked and sha:
+        return {"sha": sha, "ref": None}
     try:
         ref = run_git(repo, ["symbolic-ref", "-q", "HEAD"]).decode("utf-8", "replace").strip() or None
     except GitError:
@@ -184,23 +192,29 @@ def head_info(repo: str) -> Dict[str, Optional[str]]:
     return {"sha": sha, "ref": ref}
 
 
-def repo_signature(repo: str) -> str:
-    """A cheap fingerprint of the drawn refs and HEAD, used to detect repository changes."""
+def shallow_file(repo: str) -> str:
+    """Let git locate the shared shallow boundary, including in linked worktrees."""
+    raw = run_git(repo, ["rev-parse", "--git-path", "shallow"], timeout_s=10)
+    return os.path.join(repo, raw.decode("utf-8", "replace").rstrip("\r\n"))
+
+
+def repo_signature(repo: str, shallow_path: Optional[str] = None) -> str:
+    """Fingerprint drawn refs, HEAD and shallow history, regardless of ref storage."""
     h = hashlib.sha1()
     try:
-        # only the refs the graph draws: stash, notes etc. must not trigger reloads
-        h.update(run_git(repo, ["for-each-ref", "--format=%(objectname) %(refname)",
-                                "refs/heads", "refs/remotes", "refs/tags"], timeout_s=10))
-        info = head_info(repo)
-        h.update(("%s %s" % (info["sha"], info["ref"])).encode())
-        # `fetch --unshallow` / `--deepen` change the history without moving refs
-        shallow = run_git(repo, ["rev-parse", "--git-path", "shallow"], timeout_s=10).decode("utf-8", "replace")
-        shallow_path = shallow.rstrip("\r\n")
-        if not os.path.isabs(shallow_path):
-            shallow_path = os.path.join(repo, shallow_path)
-        if os.path.exists(shallow_path):
-            with open(shallow_path, "rb") as fh:
+        refs = run_git(repo, ["for-each-ref", "--format=%(HEAD)%(objectname) %(refname)",
+                              "refs/heads", "refs/remotes", "refs/tags"], timeout_s=10)
+        h.update(refs)
+        if not refs.startswith(b"*") and b"\n*" not in refs:
+            # Detached HEAD can move without any ref changing. Two unborn
+            # branches also differ even though neither has a commit yet.
+            info = head_info(repo, unmarked=True)
+            h.update(("%s %s" % (info["sha"], info["ref"])).encode())
+        try:
+            with open(shallow_path or shallow_file(repo), "rb") as fh:
                 h.update(b"shallow:" + fh.read())
+        except FileNotFoundError:
+            pass  # full clone
     except (GitError, OSError) as exc:  # keep the watcher alive on transient errors
         h.update(str(exc).encode())
     return h.hexdigest()
@@ -234,7 +248,8 @@ def log_args(
         if scope == "all" and tags:
             revs.append("--tags")
         if has_head:
-            revs.append("HEAD")
+            # An unborn HEAD must not suppress the other selected branches.
+            revs.extend(["--ignore-missing", "HEAD"])
     elif scope == "head":
         if has_head:
             revs.append("HEAD")
@@ -257,7 +272,7 @@ def start_log(repo: str, args: Sequence[str]) -> "subprocess.Popen[bytes]":
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         stdin=subprocess.DEVNULL,
-        env=_env(),
+        env=dict(_env(), GIT_FLUSH="0"),
         bufsize=0,
         **_POPEN_FLAGS,
     )
@@ -345,22 +360,41 @@ def commit_files(repo: str, sha: str) -> Dict[str, object]:
     """Files changed by ``sha`` compared to its first parent (or the empty tree)."""
     if not is_sha(sha):
         raise ValueError("bad commit id")
-    parents = run_git(repo, ["log", "-1", "--format=%P", sha, "--"], timeout_s=15).decode().split()
-    pair = [parents[0], sha] if parents else ["--root", sha]
-    # Line counts need file contents. In a partial (e.g. blobless) clone they may be
-    # missing and are never fetched (GIT_NO_LAZY_FETCH). Asking git for a missing blob
-    # costs seconds before it fails (it scans the promisor packs), so check first.
-    files = None
-    if not is_partial_clone(repo) or _blobs_present(repo, pair):
-        try:
-            files = _parse_raw_numstat_z(run_git(repo, ["diff-tree", "-r", "-z", "--raw", "--numstat", "-M",
-                                                        "--no-commit-id"] + pair, timeout_s=60))
-        except GitError:
-            pass  # a blob missing outside a partial clone: list the names instead
-    limited = files is None
-    if files is None:
-        names = ["diff-tree", "-r", "-z", "--name-status", "--no-renames", "--no-commit-id"] + pair
-        files = _parse_name_status_z(run_git(repo, names, timeout_s=60))
+    # -m with --first-parent works on git 2.24 too. Request the parents
+    # alongside the diff so a click doesn't need a separate revision lookup.
+    args = ["log", "-1", "--format=%P", "--root", "-m", "--first-parent", "--no-notes", "-z"]
+    partial = is_partial_clone(repo)
+    # --raw gives each file's status letter (A, M, D, R...), --numstat its line counts
+    options = ["--raw", "--no-abbrev", "--no-renames"] if partial else ["--raw", "--numstat", "-M"]
+    try:
+        out = run_git(repo, args + options + [sha, "--"], timeout_s=60)
+    except GitError:
+        if partial:
+            raise
+        # A regular clone can also have missing blobs.
+        out = run_git(repo, args + ["--raw", "--no-abbrev", "--no-renames", sha, "--"], timeout_s=60)
+        partial = True
+    header, separator, diff = out.partition(b"\0")
+    if not separator:
+        raise GitError("unexpected git log diff output")
+    parents = header.decode().split()
+    diff = diff.lstrip(b"\n")
+    limited = False
+    if partial:
+        # A missing blob can cost seconds of scanning promisor packs. Probe
+        # once and reuse the raw paths/statuses when line counts are unavailable.
+        files, blobs = _parse_raw_z(diff)
+        limited = bool(files)
+        if files and (not blobs or _blobs_present(repo, blobs)):
+            pair = [parents[0], sha] if parents else ["--root", sha]
+            try:
+                diff = run_git(repo, ["diff-tree", "-r", "-z", "--raw", "--numstat", "-M",
+                                      "--no-commit-id"] + pair, timeout_s=60)
+                limited = False
+            except GitError:
+                pass  # keep the raw file names
+    if not limited:
+        files = _parse_raw_numstat_z(diff)
     truncated = len(files) > MAX_FILES
     return {
         "files": files[:MAX_FILES],
@@ -386,31 +420,21 @@ def is_partial_clone(repo: str) -> bool:
     return _PARTIAL[repo]
 
 
-def _blobs_present(repo: str, pair: List[str]) -> bool:
-    """Whether every file blob compared by ``diff-tree pair`` is in the local object store."""
-    raw = run_git(repo, ["diff-tree", "-r", "--raw", "--no-renames", "--no-commit-id", "--no-abbrev"] + pair,
-                  timeout_s=60)
+def _parse_raw_z(data: bytes) -> Tuple[List[Dict[str, object]], Set[bytes]]:
+    """Parse --raw -z --no-renames, including filenames containing tabs or newlines."""
+    tokens = data.split(b"\0")
     blobs = set()
-    for line in raw.decode("utf-8", "replace").splitlines():
-        cols = line.split(None, 5)  # ":mode mode sha sha status\tpath"
-        if len(cols) < 5 or not line.startswith(":"):
-            continue
-        for mode, obj in ((cols[0][1:], cols[2]), (cols[1], cols[3])):
-            if mode != "160000" and obj.strip("0"):  # not a submodule, not the null id
+    files = []
+    for i in range(0, len(tokens) - 1, 2):
+        old_mode, new_mode, old, new, status = tokens[i].split()
+        for mode, obj in ((old_mode[1:], old), (new_mode, new)):
+            if mode != b"160000" and obj.strip(b"0"):  # neither gitlink nor null id
                 blobs.add(obj)
-    if not blobs:
-        return True
-    out = run_git(repo, ["cat-file", "--batch-check=%(objectname)"], stdin="".join(b + "\n" for b in blobs).encode())
-    return "missing" not in out.decode("utf-8", "replace")
-
-
-def _parse_name_status_z(data: bytes) -> List[Dict[str, object]]:
-    toks = [t for t in data.split(b"\0")]
-    files: List[Dict[str, object]] = []
-    for i in range(0, len(toks) - 1, 2):
-        status, path = toks[i], toks[i + 1]
-        if not status:
-            continue
-        files.append({"added": None, "deleted": None, "path": path.decode("utf-8", "replace"),
+        files.append({"added": None, "deleted": None, "path": tokens[i + 1].decode("utf-8", "replace"),
                       "status": status.decode("ascii", "replace")})
-    return files
+    return files, blobs
+
+
+def _blobs_present(repo: str, blobs: Set[bytes]) -> bool:
+    out = run_git(repo, ["cat-file", "--batch-check=%(objectname)"], stdin=b"\n".join(blobs) + b"\n")
+    return b"missing" not in out

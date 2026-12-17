@@ -16,6 +16,7 @@ import secrets
 import select
 import socket
 import socketserver
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -174,10 +175,21 @@ class RepoWatcher(threading.Thread):
         # computed on first use (by the start-up warm-up), not here: on Windows
         # each git call costs ~60 ms and the browser should start right away
         self.signature: Optional[str] = None
+        self._shallow_path: Optional[str] = None
+        self._poll_lock = threading.Lock()
         self._stop_event = threading.Event()
 
     def stop(self) -> None:
         self._stop_event.set()
+
+    def _poll(self) -> str:
+        if self._shallow_path is None:
+            try:
+                self._shallow_path = gitdata.shallow_file(self.repo)
+            except gitdata.GitError:
+                # A transient failure must not permanently disable shallow checks.
+                pass
+        return gitdata.repo_signature(self.repo, self._shallow_path)
 
     def current(self) -> str:
         """Signature matching the repository right now.
@@ -185,21 +197,20 @@ class RepoWatcher(threading.Thread):
         With no page connected the poller is idle and its value may be old;
         refreshing it then cannot hide a change from anybody.
         """
-        sig = self.signature
-        if sig is None or self.lifetime.clients <= 0:
-            sig = self.signature = gitdata.repo_signature(self.repo)
-        return sig
+        with self._poll_lock:
+            if self.signature is None or self.lifetime.clients <= 0:
+                self.signature = self._poll()
+            return self.signature
 
     def run(self) -> None:
         while not self._stop_event.wait(self.interval_s):
             if self.lifetime.clients <= 0:
                 continue
-            sig = gitdata.repo_signature(self.repo)
-            if self.signature is None:
-                self.signature = sig  # nobody has seen a value yet: nothing to announce
-            elif sig != self.signature:
-                self.signature = sig
-                self.events.publish("refs", sig)
+            with self._poll_lock:
+                previous = self.signature
+                self.signature = self._poll()
+                if previous is not None and self.signature != previous:
+                    self.events.publish("refs", self.signature)
 
 
 class GitGraphServer(ThreadingHTTPServer):
@@ -248,6 +259,12 @@ class GitGraphServer(ThreadingHTTPServer):
         self.join_secret = secrets.token_urlsafe(24)
         self._challenges: Dict[str, float] = {}
         self._join_lock = threading.Lock()
+        # Signal before locking so read-ahead stops even for a slow history.
+        # The second event lets the worker dispose of an unclaimed stream.
+        self._first_log = None
+        self._log_lock = threading.Lock()
+        self._log_requested = threading.Event()
+        self._log_decided = threading.Event()
 
     def server_bind(self) -> None:
         # HTTPServer.server_bind calls socket.getfqdn(), a reverse DNS lookup
@@ -269,16 +286,16 @@ class GitGraphServer(ThreadingHTTPServer):
                     self._avatar_ready = True
         return self._avatar_service
 
-    def meta(self) -> Dict[str, object]:
+    def meta(self, signature: Optional[str] = None) -> Dict[str, object]:
         """What ``api/meta`` returns. The signature is taken first: a change after
         it is then announced to the page, never missed."""
-        signature = self.watcher.current()
-        refs = gitdata.list_refs(self.repo)
+        signature = signature or self.watcher.current()
+        refs, head = gitdata.refs_and_head(self.repo)
         return {
             "version": __version__,
             "repo": _repo_name(self.repo),
             "path": self.repo,
-            "head": gitdata.head_info(self.repo),
+            "head": head,
             "refs": [r.to_json() for r in refs],
             "defaults": self.defaults,
             "signature": signature,
@@ -286,20 +303,78 @@ class GitGraphServer(ThreadingHTTPServer):
         }
 
     def warm_up(self) -> None:
-        """Prepare the first page's ``api/meta`` while the browser starts (seconds on
-        a cold start); about ten git calls that would otherwise delay the graph."""
+        """Start the default walk after taking the watcher baseline, before metadata."""
+        started = time.monotonic()
         try:
-            self._first_meta = (time.monotonic(), self.meta())
+            signature = self.watcher.current()
+            opts = self.defaults
+            if opts["scope"] != "head":
+                args = gitdata.log_args(order=opts["order"], scope=opts["scope"], remotes=opts["remotes"],
+                                        tags=opts["tags"], max_count=opts["maxCount"])
+                threading.Thread(target=self._warm_log, args=(signature, args), daemon=True).start()
+            self._first_meta = (started, self.meta(signature))
         except Exception:  # noqa: BLE001 - the request computes it again and reports the error
             self._first_meta = None
         finally:
             self._first_meta_done.set()
 
+    def _warm_log(self, signature: str, args: List[str]) -> None:
+        """Read ahead while the browser opens. A private, auto-deleted file caps
+        memory use. Stop at 16 MiB and let the pipe apply back-pressure as usual.
+        Only the first page with the corresponding metadata may claim this walk.
+        """
+        deadline = time.monotonic() + 10
+        proc = reader = prefix = None
+        published = False
+        try:
+            with self._log_lock:
+                if self._log_requested.is_set():
+                    return
+                prefix = tempfile.TemporaryFile()
+                proc = gitdata.start_log(self.repo, args)
+                reader = _PipeReader(proc.stdout.fileno())
+                eof = False
+                while (not self._log_requested.is_set() and time.monotonic() < deadline
+                       and prefix.tell() < (16 << 20)):
+                    chunk = reader.read(0.05)
+                    if chunk is None:
+                        continue
+                    if not chunk:
+                        eof = True
+                        break
+                    prefix.write(chunk)
+                prefix.seek(0)
+                self._first_log = (signature, args, proc, reader, prefix, eof)
+                published = True
+            self._log_decided.wait(max(0, deadline - time.monotonic()))
+        except OSError:
+            pass  # temporary storage or git unavailable: the request starts a fresh walk
+        finally:
+            with self._log_lock:
+                claimed = published and self._first_log is None
+                self._first_log = None
+            if not claimed:
+                if proc is not None:
+                    _close_log(proc, reader)
+                if prefix is not None:
+                    prefix.close()
+
+    def take_first_log(self, signature: str, args: List[str]):
+        self._log_requested.set()
+        with self._log_lock:
+            self._log_decided.set()
+            prepared = self._first_log
+            if prepared is None or prepared[:2] != (signature, args):
+                return None
+            self._first_log = None
+            return prepared[2:]
+
     def take_first_meta(self, max_age_s: float = 10.0) -> Optional[Dict[str, object]]:
         """The warmed-up meta, once, if still fresh (else None: compute it now)."""
         if not self._warming or not self._first_meta_done.wait(15.0):
             return None
-        prepared, self._first_meta = self._first_meta, None
+        with self._launch_lock:
+            prepared, self._first_meta = self._first_meta, None
         if prepared is None or time.monotonic() - prepared[0] > max_age_s:
             return None
         return prepared[1]
@@ -366,6 +441,8 @@ class GitGraphServer(ThreadingHTTPServer):
         try:
             self.serve_forever(poll_interval=0.25)
         finally:
+            self._log_requested.set()
+            self._log_decided.set()
             self.watcher.stop()
             self.forget_launch_file()
             self.forget_window_file()
@@ -465,6 +542,15 @@ class _PipeReader:
 
     def close(self) -> None:
         self._closed.set()
+
+
+def _close_log(proc, reader: Optional[_PipeReader]) -> None:
+    if reader is not None:
+        reader.close()
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait()
+    proc.stdout.close()
 
 
 def _repo_name(path: str) -> str:
@@ -730,7 +816,9 @@ class Handler(BaseHTTPRequestHandler):
             max_count = int((q.get("max") or [str(srv.defaults["maxCount"])])[-1])
         except ValueError:
             raise ValueError("bad max") from None
-        has_head = gitdata.head_info(srv.repo)["sha"] is not None
+        # Branch scopes tolerate an unborn HEAD. Only HEAD alone needs a
+        # separate check, otherwise git would default to the missing revision.
+        has_head = scope != "head" or gitdata.head_info(srv.repo, unmarked=True)["sha"] is not None
         args = gitdata.log_args(
             order=order,
             scope=scope,
@@ -744,20 +832,31 @@ class Handler(BaseHTTPRequestHandler):
             self._headers(200, "text/plain; charset=utf-8")
             self.wfile.write(b"\x1eEND\t0\n")
             return
-        try:
-            proc = gitdata.start_log(srv.repo, args)
-        except OSError as exc:
-            raise gitdata.GitError("cannot run git: %s" % exc) from exc
-        assert proc.stdout is not None
-        fd = proc.stdout.fileno()
+        signature = (q.get("initial") or [""])[-1]
+        prepared = srv.take_first_log(signature, args) if signature else None
+        if prepared:
+            proc, reader, prefix, eof = prepared
+        else:
+            try:
+                proc = gitdata.start_log(srv.repo, args)
+            except OSError as exc:
+                raise gitdata.GitError("cannot run git: %s" % exc) from exc
+            reader = prefix = None
+            eof = False
         sock = self.connection
-        reader: Optional[_PipeReader] = None
         try:
             self._headers(200, "text/plain; charset=utf-8")
+            if prefix is not None:
+                while True:
+                    data = prefix.read(1 << 16)
+                    if not data:
+                        break
+                    self.wfile.write(data)
             # Notice a client that went away even while git is still walking
             # history and has not written anything yet (then git is killed).
-            reader = _PipeReader(fd)
-            while True:
+            if reader is None:
+                reader = _PipeReader(proc.stdout.fileno())
+            while not eof:
                 chunk = reader.read(1.0)
                 if chunk is None:  # nothing from git yet
                     if _client_gone(sock):
@@ -769,12 +868,9 @@ class Handler(BaseHTTPRequestHandler):
             rc = proc.wait()
             self.wfile.write(b"\x1eEND\t%d\n" % rc)
         finally:
-            if reader is not None:
-                reader.close()
-            if proc.poll() is None:
-                proc.kill()
-            proc.wait()
-            proc.stdout.close()
+            _close_log(proc, reader)
+            if prefix is not None:
+                prefix.close()
 
     def _commit(self, q: Dict[str, List[str]]) -> None:
         sha = (q.get("sha") or [""])[-1]

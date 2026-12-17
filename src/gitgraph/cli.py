@@ -234,7 +234,6 @@ def screenshot(args: argparse.Namespace, repo: str) -> int:
 
 
 def serve(args: argparse.Namespace, repo: str) -> int:
-    from .browser import can_use_launch_file, file_url, open_ui, write_launch_file, write_window_file
     from .server import GitGraphServer
     from . import __version__
 
@@ -267,6 +266,8 @@ def serve(args: argparse.Namespace, repo: str) -> int:
     if args.no_open:
         opened.set()
     else:
+        from .browser import can_use_launch_file, file_url, open_ui, write_launch_file, write_window_file
+
         tab_idle_s = server.lifetime.idle_s
 
         def as_tab() -> None:
