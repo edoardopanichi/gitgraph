@@ -19,9 +19,12 @@ tagged `vX.Y.Z` on `main`.
   label with a count and a hover list.
 - Fixes: the window opens maximized on Windows and Linux; clicking a commit no longer shifts
   the graph sideways; a killed server no longer leaves a dead window.
-- Faster: v1.1.5 → 2.0.0 on Windows, git/git fully loaded 3.1 → 1.5 s, page load 2.1 → 0.5 s,
-  commit details 0.87 → 0.43 s; idle git processes 117 → 36 per minute, and none while every
-  window is hidden.
+- Faster: on Windows git/git is fully loaded in 1.5 s instead of 3.1 s, the page in 0.5 s
+  instead of 2.1 s, commit details in 0.43 s instead of 0.87 s; on macOS a 5000-commit history
+  loads in 0.2 s instead of 0.46 s. Idle git processes drop from 117-160 to about 39 per
+  minute, and to none while every window is hidden (see TESTING.md).
+- Safer: programs are never started from the folder gitgraph runs in (Windows), and
+  `python -m gitgraph` / `--detach` never import Python files from it.
 - `--screenshot FILE` (with `--size`, `--theme`) saves a PNG without a display.
 - Requires git 2.24 or newer for the new git operations (unchanged minimum).
 

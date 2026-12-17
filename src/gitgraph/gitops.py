@@ -283,8 +283,7 @@ def status(repo: str) -> Dict[str, object]:
     files = parsed["files"]
     for f in files:  # type: ignore[union-attr]
         # removed from the index (git rm --cached) but still on disk, ignored or not
-        if (not f["untracked"] and not f["conflict"] and str(f["xy"])[0] == "D"
-                and os.path.lexists(os.path.join(repo, str(f["path"])))):
+        if not f["untracked"] and not f["conflict"] and str(f["xy"])[0] == "D" and _kept_on_disk(repo, str(f["path"])):
             f["alsoUntracked"] = True
     if branch["oid"] and files:  # type: ignore[index]
         rc, num, _ = run(repo, ["diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "HEAD", "--"],
@@ -305,6 +304,19 @@ def status(repo: str) -> Dict[str, object]:
         "remotes": remotes(repo),
         "fetchedAt": fetched_at(repo),
     }
+
+
+def _kept_on_disk(repo: str, path: str) -> bool:
+    """The very entry git removed is still there: same name (letter case too), and not
+    a folder that took its place (unless that folder is a nested repository)."""
+    full = os.path.join(repo, path)
+    try:
+        info = os.lstat(full)
+        if stat.S_ISDIR(info.st_mode) and not os.path.exists(os.path.join(full, ".git")):
+            return False
+        return os.path.basename(full) in os.listdir(os.path.dirname(full))
+    except OSError:
+        return False
 
 
 # ------------------------------------------------------------------ selections
@@ -477,7 +489,11 @@ def discard(repo: str, selected: Sequence[str], seen: Sequence[str]) -> Dict[str
         _check(run(repo, ["restore", "--source=HEAD", "--staged", "--worktree", "--"] + part, timeout_s=120),
                "git restore")
     skipped = []
+    # a case-only rename: the "new" name is the restored file itself on Windows and macOS
+    restored = {_name_key(p) for p in restore}
     for f in new + [{"path": p, "dir": False} for p in added]:
+        if _name_key(str(f["path"])) in restored:
+            continue
         path = os.path.join(repo, str(f["path"]))
         if f.get("dir") or os.path.isdir(path):
             skipped.append(f["path"])
@@ -768,7 +784,7 @@ def open_file(repo: str, path: str, launcher=None) -> Dict[str, object]:
             run_it(["xdg-open", full])
         return {"ok": True, "message": "Opened %s" % name}
     if _blocked(full):
-        raise OpError("%s is a program or script; gitgraph does not run it. Its path was copied." % path, 403)
+        raise OpError("%s is a program or script; gitgraph does not run it." % path, 403)
     if os.path.splitext(full)[1].lower() not in _DOC_EXT:
         run_it(_reveal(full))
         return {"ok": True, "message": "Showed %s in its folder" % name}
@@ -793,6 +809,7 @@ def _launch(cmd) -> None:
         kwargs["start_new_session"] = True
     try:
         subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         env=gitdata.child_env(),
                          **kwargs)  # type: ignore[arg-type]
     except OSError as exc:
         name = cmd.split(" ", 1)[0] if isinstance(cmd, str) else os.path.basename(cmd[0])

@@ -60,8 +60,14 @@ def build_parser(prog: str = "gitgraph") -> argparse.ArgumentParser:
     return p
 
 
+_CHILD_BOOT = ("import sys; sys.path[:] = [p for p in sys.path if p not in ('', '.')]; "
+               "from gitgraph.cli import main; sys.exit(main())")
+
+
 def _child_argv(args: argparse.Namespace, repo: str) -> List[str]:
-    argv = [sys.executable, "-m", "gitgraph", repo, "--child", "--foreground",
+    # not "-m gitgraph": that puts the current folder (often the repository) first on
+    # sys.path, so a json.py or secrets.py there would be imported instead
+    argv = [sys.executable, "-c", _CHILD_BOOT, repo, "--child", "--foreground",
             "--order", args.order, "--scope", args.scope, "--max-count", str(args.max_count),
             "--port", str(args.port)]
     for flag in ("no_remotes", "no_tags", "tab", "verbose", "no_avatars"):

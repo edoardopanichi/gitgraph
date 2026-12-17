@@ -79,13 +79,22 @@ def which(name: str) -> Optional[str]:
     return None
 
 
+def child_env() -> Dict[str, str]:
+    """Environment for programs gitgraph starts for the user (editor, browser): without
+    the setting gitgraph only needs for itself."""
+    env = dict(os.environ)
+    env.pop("NoDefaultCurrentDirectoryInExePath", None)
+    return env
+
+
 _GIT_EXE: List[str] = []
 
 
 def git_exe() -> str:
     """git's full path on Windows (see ``which``); plain "git" elsewhere."""
     if not _GIT_EXE:
-        _GIT_EXE.append((which("git") or "git") if os.name == "nt" else "git")
+        # git.exe itself: a git.cmd earlier on PATH would pass every argument through cmd.exe
+        _GIT_EXE.append((which("git.exe") or "git") if os.name == "nt" else "git")
     return _GIT_EXE[0]
 
 

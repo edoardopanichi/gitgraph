@@ -61,7 +61,7 @@ def test_child_argv_roundtrip(repo):
     args = cli.build_parser().parse_args([str(repo.path), "--order", "topo", "--no-tags", "-n", "50", "--tab",
                                           "--no-avatars"])
     argv = cli._child_argv(args, str(repo.path))
-    assert argv[:3] == [sys.executable, "-m", "gitgraph"]
+    assert argv[:3] == [sys.executable, "-c", cli._CHILD_BOOT]
     again = cli.build_parser().parse_args(argv[3:])
     assert again.child and again.foreground and again.order == "topo"
     assert again.no_tags and not again.no_remotes and again.max_count == 50 and again.tab
@@ -290,3 +290,14 @@ def test_failed_app_window_and_no_tab_says_so(monkeypatch, tmp_path, capsys):
     while "open http://x/ yourself" not in capsys.readouterr().err and time.time() < deadline:
         time.sleep(0.05)
     assert time.time() < deadline
+
+
+def test_modules_in_the_current_folder_are_never_imported(repo, tmp_path):
+    # a repository with a secrets.py (or json.py) must not run it: -m puts "." on sys.path
+    (repo.path / "secrets.py").write_text("import sys; print('REPO CODE RAN'); sys.exit(7)\n", encoding="utf-8")
+    out = subprocess.run([sys.executable, "-m", "gitgraph", "--version"], cwd=str(repo.path),
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+    assert b"REPO CODE RAN" not in out.stdout and out.returncode == 0
+    boot = subprocess.run([sys.executable, "-c", cli._CHILD_BOOT, "--version"], cwd=str(repo.path),
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+    assert b"REPO CODE RAN" not in boot.stdout and boot.returncode == 0

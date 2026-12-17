@@ -505,3 +505,24 @@ def test_programs_are_never_taken_from_the_current_folder(tmp_path, monkeypatch)
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
     found = gitdata.which("code")
     assert found is None or os.path.dirname(os.path.abspath(found)) != str(tmp_path)
+
+
+def test_a_file_moved_into_a_folder_of_its_name_commits_normally(work):
+    work.git("mv", "a.txt", "tmp-a")
+    (work.path / "a.txt").mkdir()
+    work.git("mv", "tmp-a", "a.txt/a.txt")
+    st = gitops.status(str(work.path))
+    assert not files(st)["a.txt"].get("alsoUntracked")
+    seen = all_paths(work)
+    gitops.commit(str(work.path), seen, seen, "Move a.txt into a folder")
+    assert "a.txt/a.txt" in work.git("ls-files").split()
+
+
+@pytest.mark.skipif(not (os.name == "nt" or sys.platform == "darwin"), reason="case-insensitive file systems")
+def test_case_only_rename_is_not_kept_on_disk_and_discards_cleanly(work):
+    work.git("mv", "a.txt", "A.txt")
+    st = gitops.status(str(work.path))
+    assert not any(f.get("alsoUntracked") for f in st["files"])
+    seen = all_paths(work)
+    gitops.discard(str(work.path), seen, seen)
+    assert os.listdir(str(work.path)).count("a.txt") == 1 and all_paths(work) == []

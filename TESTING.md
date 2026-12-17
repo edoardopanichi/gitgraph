@@ -108,6 +108,38 @@ one). It is skipped otherwise; check the `-rs` summary so a skip is not mistaken
 - [ ] Author pictures on a GitHub repo and, if available, a GitLab one (see section 5).
 - [ ] The secret token is not in any process command line (section 4 has the commands).
 
+## 3b. Verified for 2.0.0 (2026/12/17), on all three systems
+
+Run through T3 on three machines: Windows 11 (git 2.54, Python 3.13, Chrome/Edge), macOS
+(Apple git 2.24.1, Python 3.15, Chrome 159) and Ubuntu (git 2.53, Python 3.14, Chrome 158,
+headless). Each fix of four independent review cycles was re-run on all three.
+
+| | Windows | macOS (git 2.24) | Ubuntu |
+| --- | --- | --- | --- |
+| `pytest -rs` | 172 passed, 3 platform skips | 168+ passed, git-version and Windows-only skips | 169+ passed, Windows/case-insensitive skips |
+| `node --test` | 23 passed | 23 passed | 23 passed |
+| `pytest -m large` (git/git, 86,702 commits) | 3 passed, loaded 1.4-2.2 s | 3 passed, loaded 1.2-1.5 s | 3 passed, loaded 0.7-0.9 s |
+| App window | opens maximized | fills the screen (1440x817 of 1440x817) | headless only |
+| Second launch joins as a tab | yes | yes (checked over the DevTools endpoint) | - |
+| Killing a gitgraph closes its tab, the last one the window | yes | yes (page target gone; Chrome itself stays, as usual on macOS) | - |
+| Two launches at the same moment | - | two windows, no dead tab | - |
+
+Screenshots of every v2 screen, from each system, were kept on throwaway branches
+(`feature/v2-shots-mac`, `feature/v2-shots-linux`) and in the UI test artifacts.
+
+Benchmark (`tests/perf/bench.py`, medians of 3 runs, v1.1.5 -> 2.0.0):
+
+| | Windows synth5k | Windows git/git | macOS synth5k | Ubuntu synth5k |
+| --- | --- | --- | --- | --- |
+| Fully loaded (ms) | 1451 -> 938 | 3063 -> 1498 | 458 -> 205 | 132 -> 137 |
+| Page load (ms) | 484 -> 48 | 2100 -> 523 | - | 48 -> 36 |
+| Click to details (ms) | 540 -> 205 | 872 -> 428 | 202 -> 2 | 167 -> 1 |
+| Idle git processes / min | 117 -> 36 | - | - -> 39 | 160 -> 39 |
+| Idle CPU (%) | 0.94 -> 0.73 | 1.30 -> 0.20 | - -> 0.36 | 0.30 -> 0.15 |
+| Server memory (MB) | about the same | - | 22.3 -> 23.0 | 24 -> 24.7 |
+
+Memory and scrolling did not improve much: they were already small.
+
 ## 4. Windows: what to look at first
 
 ### Verified on Windows (2026/11/27)

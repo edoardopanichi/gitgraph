@@ -299,6 +299,11 @@ def _fallback_if_it_fails(proc: "subprocess.Popen[bytes]", url: str,
             sys.stderr.write("gitgraph: the browser failed to start; open %s yourself\n" % url)
 
 
+def _child_env() -> Dict[str, str]:
+    from .gitdata import child_env
+    return child_env()
+
+
 def open_ui(url: str, mode: str = "app", on_fallback: Optional[Callable[[], Optional[str]]] = None,
             app_url: Optional[str] = None) -> Tuple[str, str]:
     """Open ``url``; ``mode`` is ``app`` or ``tab``.
@@ -323,6 +328,7 @@ def open_ui(url: str, mode: str = "app", on_fallback: Optional[Callable[[], Opti
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
+                    env=_child_env(),
                     **kwargs,
                 )
             except OSError:

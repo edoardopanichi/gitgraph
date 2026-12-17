@@ -232,7 +232,8 @@
     return postJSON('api/git', b);
   }
 
-  function copyText(text) {
+  // resolves true when the text reached the clipboard; quiet: no toast of its own
+  function copyText(text, quiet) {
     function fallback() {
       var ta = document.createElement('textarea');
       ta.value = text;
@@ -241,13 +242,16 @@
       var ok = false;
       try { ok = document.execCommand('copy'); } catch (e) { /* refused */ }
       ta.remove();
-      toast(ok ? 'Copied ' + text.slice(0, 12) : 'Could not copy to the clipboard');
+      if (!quiet) toast(ok ? 'Copied ' + text.slice(0, 12) : 'Could not copy to the clipboard');
+      return ok;
     }
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      return navigator.clipboard.writeText(text).then(function () { toast('Copied ' + text.slice(0, 12)); }, fallback);
+      return navigator.clipboard.writeText(text).then(function () {
+        if (!quiet) toast('Copied ' + text.slice(0, 12));
+        return true;
+      }, fallback);
     }
-    fallback();
-    return Promise.resolve();
+    return Promise.resolve(fallback());
   }
 
   // ---------------------------------------------------------------- theme
@@ -1420,7 +1424,7 @@
 
   function openFile(path) {
     gitOp('open', { path: path }).then(function (res) { toast(res.message); }, function (err) {
-      if (err.status === 403) copyText(path).then(function () { toast(err.message, 6000); });
+      if (err.status === 403) copyText(path, true).then(function (ok) { toast(err.message + (ok ? ' Its path was copied.' : ''), 6000); });
       else toast(err.message, 5000);
     });
   }
