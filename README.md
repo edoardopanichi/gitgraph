@@ -10,11 +10,14 @@ gitgraph          # or: git graph
 ```
 
 A window opens with the whole history: colored branch lanes, merge curves, branch and tag
-labels, a date column, and the full commit message when you hover a commit dot. It works the
-same for GitHub, GitLab or purely local repositories, because it only reads the local `.git`
-and never runs git commands against a remote (in partial clones it lists changed files without line
-counts rather than downloading file contents; with git older than 2.44 git itself may still fetch
-them). The only network access is for author pictures, see below.
+labels, a date column, and the full commit message when you hover a commit dot. From the same
+window you can look at every file's diff, check out a branch, tag or commit, and commit, push,
+fetch, stash or discard your changes. It works the same for GitHub, GitLab or purely local
+repositories. gitgraph talks to a remote only when you press **Fetch**, **Push** or
+**Publish** (with your usual git credentials); browsing never does (in partial clones it lists
+changed files without line counts rather than downloading file contents; with git older than
+2.44 git itself may still fetch them). The only other network access is for author pictures,
+see below.
 
 ![gitgraph demo: from the terminal to the graph](docs/demo.gif)
 
@@ -32,10 +35,25 @@ them). The only network access is for author pictures, see below.
   with an arrow to their commit, in the branch's color (local and remote alike), so they stay
   visible however long the commit message is. A local branch and its remote copy on the same
   commit (`main` + `origin/main`) are one label with a cloud mark; when they differ, each sits
-  on its own commit.
+  on its own commit. Tags are never hidden; several branches on one commit form a stacked label
+  with a count (hover for the list).
 - **Hover a dot** for author, date, full SHA, refs and the complete commit message.
 - **Click a commit** for a details panel: full message, author and committer, parents and
-  children (clickable), changed files with `+/-` counts.
+  children (clickable), and the changed files as a folder tree (collapsed by default) with
+  `+/-` counts. Click a file for its diff, inline or side by side (one button switches, and the
+  choice is remembered); another button opens the file in its default editor.
+- **Commit & Push** (`Shift+C`): every change (staged, unstaged, new, deleted, renamed,
+  conflicted) is listed as a folder tree and selected by default; untick what you don't want.
+  One message box: the first paragraph is the title, the rest the body. The main button reads
+  *Commit & Push*, *Commit & Publish* (a branch without upstream is pushed with `-u`), *Push N*
+  or *Publish*; *Commit* alone, *Stash* and *Discard…* (with confirmation) sit next to it.
+- **Checkout** from the branch/tag picker, from a label in the graph (click it for a small
+  menu) or from the commit details. If git refuses (for example because of local changes),
+  nothing changes and gitgraph shows git's reason.
+- **Fetch** button (`Shift+F`) with the time of the last fetch.
+- **Several repositories in one window**: a second `gitgraph` while a window is open adds a
+  tab to it (`Ctrl+Tab`, `Ctrl+1..9`, `Ctrl+W`). Ending a gitgraph process closes its tab; the
+  window closes with its last tab.
 - **Fast on big histories**: `git log` is streamed into the page, the layout is incremental and
   only the visible rows are drawn. git/git (86k commits, 282 lanes) shows its first screen
   right away and is fully laid out in about 2.5 s, most of it spent inside `git log` itself.
@@ -43,12 +61,14 @@ them). The only network access is for author pictures, see below.
 - **Live**: commit, fetch or switch branches in a terminal and the graph refreshes by itself,
   keeping your position.
 - **Filters**: all branches and tags, local branches only, the current branch, or any single
-  branch, remote branch or tag. Toggle remotes and tags. Date order (like GitLab) or topological
+  branch, remote branch or tag, picked from a searchable list (`b`) with an All / Branches /
+  Tags switch. Toggle remotes and tags. Date order (like GitLab) or topological
   order (fewer crossings).
 - **Search** commit subjects, authors, e-mails, SHA prefixes and ref names; `Enter` /
   `Shift+Enter` to jump between matches.
 - **Keyboard**: `↑ ↓` / `j k` move, `Enter` details, `p` / `c` parent / child, `h` HEAD,
-  `y` copy SHA, `/` search, `← →` scroll the graph sideways, `?` all shortcuts.
+  `y` copy SHA, `/` search, `b` branches and tags, `Shift+C` commit, `Shift+F` fetch,
+  `← →` scroll the graph sideways, `?` all shortcuts.
 - Light and dark theme (follows the system, toggle in the toolbar).
 - **Author pictures** from the repository's GitHub or GitLab host, with no setup (see below);
   coloured initials otherwise.
@@ -137,6 +157,9 @@ PATH                     repository or any folder inside it (default: .)
 --no-open                only print the URL and serve until Ctrl+C
 -d, --detach             run in the background and give the terminal back
 -p, --port PORT          port to listen on (default: random)
+--screenshot FILE        save a PNG with a headless browser and exit (no display needed)
+--size WxH               window size for --screenshot (default 1600x1000)
+--theme {light,dark}     theme for --screenshot
 --verbose                log HTTP requests (not with --detach)
 -v, --version            print the version
 ```
@@ -157,6 +180,9 @@ Environment variables:
 | `GITGRAPH_STARTUP_TIMEOUT` | Seconds the background server waits for a window to connect (default 60). |
 | `GITGRAPH_NO_AVATARS` | Any value: same as `--no-avatars`. |
 | `GITGRAPH_DEBUG` | Any value: print why author pictures could not be found. |
+| `GITGRAPH_EDITOR` | Editor command for "open file" (default: `code` when installed, otherwise the system's default app). |
+| `GITGRAPH_NO_JOIN` | Any value: always open a new window instead of a tab in the open one. |
+| `GITGRAPH_CACHE_DIR` | Cache folder to use instead of the default one. |
 
 ### Author pictures
 
@@ -219,9 +245,13 @@ python -m venv .venv
 node --test tests/js/*.test.js   # JavaScript layout tests only
 ```
 
-- `tests/test_gitdata.py`, `test_server.py`, `test_cli.py`: git access, HTTP API, security
-  checks, server lifetime, detached launch.
-- `tests/js/`: layout invariants on hundreds of randomized histories (needs Node.js).
+- `tests/test_gitdata.py`, `test_gitops.py`, `test_server.py`, `test_cli.py`: git access,
+  commit/push/stash/discard/checkout on real repositories, HTTP API, security checks, server
+  lifetime, detached launch, joining a window as a tab.
+- `tests/test_ui_v2.py`: end-to-end tests of the commit panel, diffs, checkout, labels and the
+  tabbed window in headless Chrome.
+- `tests/js/`: layout invariants on hundreds of randomized histories, the file tree and the
+  diff parser (needs Node.js).
 - `tests/test_large_repo.py`: the standard large-repository check, opt-in with
   `pytest -m large` (clones git/git, ~86k commits, and drives every feature with timings).
 - `tests/test_ui.py`: drives headless Chrome (needs Node.js >= 20 and a Chromium browser)
@@ -261,8 +291,18 @@ flowchart LR
   user can also tie up the server with idle connections (denial of service only); gitgraph does
   not defend against that.
   Each open page holds one `api/events` connection and sends an `api/bye` beacon when it closes.
-  A watcher polls the refs (and the shallow-clone state) every 1.5 s while a page is open and
-  pushes `refs` events.
+  A watcher polls the refs (and the shallow-clone state) every 1.5 s while a visible page is
+  open and pushes `refs` events; it pauses while every page is hidden.
+  Requests that change the repository (`POST api/git`, `api/prefs`) must come from the page
+  itself (exact `Origin`, JSON body) and name the exact file list the page showed, so a stale
+  page cannot commit or discard something you have not seen. Opening a file never runs
+  executables or scripts.
+- `src/gitgraph/gitops.py`: working-tree status, commit, push, fetch, stash, discard, checkout,
+  diffs and "open file"; one git write at a time per repository.
+- Window tabs: the app window loads `shell.html`, which holds one frame per repository. Each
+  server writes a private (0600) window file with a secret; a second launch proves it knows the
+  secret (HMAC challenge both ways) and asks the window's server to add its one-time link as a
+  tab, falling back to its own window after 8 s.
 - `src/gitgraph/web/layout.js`: assigns each commit a row and a column and each parent link an
   edge `(child row/col, lane, parent row/col)`. Lanes never move sideways, so streaming more
   commits never reshuffles what is on screen. A snapshot of running edges every 64 rows makes
@@ -281,6 +321,11 @@ All routes live under `/<token>/`.
 | `api/commit?sha=` | full message, author, committer and dates of one commit |
 | `api/files?sha=` | files changed against the first parent (`--numstat`, renames detected) |
 | `api/events` | server-sent events: `hello`, then `refs` whenever the refs change |
+| `api/status` | working-tree changes, branch, upstream, ahead/behind, last fetch |
+| `api/diff?sha=&path=` | one file's diff in a commit; `api/wdiff?path=` the same for a working-tree change |
+| `api/prefs` | GET / POST theme, diff mode and graph width, shared by all windows |
+| `POST api/git` | `{op: commit, push, fetch, stash, discard, checkout, open, ...}` |
+| `POST api/visibility` | the page was hidden or shown (pauses the watcher) |
 | `POST api/bye` | the page is closing (lets the server exit right away) |
 
 ## Contributing

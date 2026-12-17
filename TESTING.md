@@ -19,11 +19,14 @@ GITGRAPH_SHOTS=/tmp/shots .venv/bin/python -m pytest tests/test_ui.py   # keep U
 | File | Covers |
 | --- | --- |
 | `tests/test_gitdata.py` | git access: refs (tags of tags, U+2028 names), shallow clones, partial-clone fallback, paths |
-| `tests/test_server.py` | API, token/Host checks, launch link, SSE, lifetime (bye beacon), both pipe readers |
+| `tests/test_gitops.py` | status, commit (all / subset / renames / odd file names), push and publish to a local bare remote, fetch, stash, discard, checkout and its refusals, diffs, open file; runs on git 2.24 too |
+| `tests/test_server.py` | API, token/Host checks, launch link, SSE, lifetime (bye beacon), both pipe readers, write checks (Origin, JSON, stale selection), prefs, joining a window as a tab, hidden pages pause the watcher |
 | `tests/test_cli.py` | parser, `--detach` launch, `--tab` launch link, browser fallback |
 | `tests/test_avatars.py` | remote parsing, GitHub/GitLab lookups through a fake web, cache limits |
 | `tests/js/layout.test.js` | lane layout invariants on hundreds of random histories, query correctness, speed |
 | `tests/test_ui.py` | real headless Chrome: every feature at 5 window sizes and both themes + layout audit |
+| `tests/test_ui_v2.py` | real headless Chrome: commit and publish, discard and stash, labels / stacked label / label menu / picker checkout, refused checkout, details tree and diff (and no sideways jump), the tabbed window with a second gitgraph killed |
+| `tests/js/tree.test.js`, `diff.test.js` | file tree grouping and the diff parser / inline and split rendering |
 | `tests/test_large_repo.py` | **standard large-repo check** (opt-in, `pytest -m large`): clones git/git and drives every feature on 86k commits, with timings and the audit |
 
 Run the large-repository check before every release and after any change to loading, layout,
@@ -75,6 +78,10 @@ one). It is skipped otherwise; check the `-rs` summary so a skip is not mistaken
 - Never let tests open the user's real browser: set `GITGRAPH_BROWSER` (app window) **and**
   `BROWSER` (tab mode, Python's `webbrowser`) to a fake program (`tests/conftest.py:make_program`).
 - Don't `git stash` in this repo while testing (it emptied the index once; `git reset` fixed it).
+  Tests of commit/stash/discard run on throwaway repositories made by `tests/conftest.py`.
+- Tests use a temporary `GITGRAPH_CACHE_DIR`, so they never touch your prefs or window files.
+- `git stash push` with `GIT_LITERAL_PATHSPECS=1` leaves untracked files behind: gitgraph
+  stashes with `:(literal)` pathspecs instead (covered by `test_gitops.py`).
 - No fixed sleeps for readiness: poll for a condition (`"until"` steps in `cdp.mjs`).
 
 ## 3. Manual checklist (do these by hand on each OS)
@@ -91,6 +98,13 @@ one). It is skipped otherwise; check the `-rs` summary so a skip is not mistaken
 - [ ] Hover a dot (tooltip with the full message), click (details with files), search, `?` help,
       theme toggle, Date/Topo, Remotes/Tags, the ref dropdown, resize the window to ~540 px.
 - [ ] Commit / switch branch in another terminal while the window is open: it refreshes by itself.
+- [ ] The window opens maximized (Windows, Linux) or at 1440x900 (macOS).
+- [ ] A second `gitgraph` in another repo adds a tab to the open window; killing that process
+      (`kill -9` / Task Manager) removes the tab; killing the last one closes the window.
+- [ ] Commit panel (`Shift+C`): commit a subset, Commit & Publish on a new branch, Stash,
+      Discard; checkout from a label menu and from the picker; a refused checkout shows git's
+      reason; Fetch. Open a file from the details panel (an editor or the default app opens).
+- [ ] `gitgraph --screenshot shot.png` works without a display.
 - [ ] Author pictures on a GitHub repo and, if available, a GitLab one (see section 5).
 - [ ] The secret token is not in any process command line (section 4 has the commands).
 

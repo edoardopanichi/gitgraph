@@ -3,6 +3,28 @@
 Each release bumps `__version__`, which is what lets `pipx upgrade gitgraph` install it, and is
 tagged `vX.Y.Z` on `main`.
 
+## 2.0.0
+
+- **Commit & Push panel** (`Shift+C`): every kind of change listed as a folder tree, all
+  selected by default; one message box (first paragraph = title); Commit & Push, Commit &
+  Publish (`push -u` for a branch without upstream), Push N, Publish, Commit, Stash, Discard.
+- **Diffs**: click a file (commit details or commit panel) for its diff, inline or side by
+  side; open a file in its editor or default app.
+- **Checkout** from the branch/tag picker (now searchable, with All / Branches / Tags), from a
+  label menu in the graph, or from the commit details; git's reason is shown when it refuses.
+- **Fetch** button with the time of the last fetch.
+- **Tabs**: a second gitgraph joins the open window as a tab; a killed gitgraph closes its tab,
+  and the window with its last tab. Settings (theme, diff mode, graph width) are shared.
+- Labels: tags are never hidden behind "+N"; several branches on a commit form one stacked
+  label with a count and a hover list.
+- Fixes: the window opens maximized on Windows and Linux; clicking a commit no longer shifts
+  the graph sideways; a killed server no longer leaves a dead window.
+- Faster: v1.1.5 → 2.0.0 on Windows, git/git fully loaded 3.1 → 1.5 s, page load 2.1 → 0.5 s,
+  commit details 0.87 → 0.43 s; idle git processes 117 → 36 per minute, and none while every
+  window is hidden.
+- `--screenshot FILE` (with `--size`, `--theme`) saves a PNG without a display.
+- Requires git 2.24 or newer for the new git operations (unchanged minimum).
+
 ## 1.1.5
 
 - Python 3.9: an HTTP error without a body (seen only in tests so far) no longer breaks an

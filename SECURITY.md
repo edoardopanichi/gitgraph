@@ -2,12 +2,16 @@
 
 gitgraph runs a small web server on your machine while its window is open. It listens on
 `127.0.0.1` only, every URL carries a random token, requests with a non-loopback `Host` header
-are refused, and the page has a strict Content Security Policy. It only reads the repository
-(no git command changes it, and nothing is fetched from remotes). The README's
+are refused, and the page has a strict Content Security Policy. Browsing only reads the
+repository. Git commands that change it (commit, stash, discard, checkout) or talk to a remote
+(fetch, push) run only when you press their button: such requests must come from the page
+itself (exact `Origin`, JSON body) and name the exact files the page showed you. Opening a
+file never runs executables or scripts. A second gitgraph can add a tab to an open window only
+by proving it knows a secret kept in a private (0600) file. The README's
 [Architecture](README.md#architecture) section describes the design and its known limits on
 machines shared with other users.
 
-The only network access is for author pictures: commit ids and author email addresses are sent
+The only other network access is for author pictures: commit ids and author email addresses are sent
 to the repository's own GitHub or GitLab host (`--no-avatars` turns this off).
 
 ## Reporting a vulnerability
