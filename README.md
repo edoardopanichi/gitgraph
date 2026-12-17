@@ -328,7 +328,7 @@ flowchart LR
   lease files of running gitgraphs), and brings the window to the front when a tab joins it.
   A new window goes straight to the running browser, with the same message a second browser
   start would send (`WM_COPYDATA` to its `Chrome_MessageWindow` on Windows, its profile's
-  `SingletonSocket` on Linux); that skips loading the browser executable again (~0.5 s on
+  `SingletonSocket` on Linux and macOS); that skips loading the browser executable again (~0.5 s on
   Windows). It is not a public interface, so gitgraph still starts the browser the usual way
   when the page does not connect within 10 s.
 - `src/gitgraph/web/boot.js`: loaded first, it asks for the settings, the metadata and the

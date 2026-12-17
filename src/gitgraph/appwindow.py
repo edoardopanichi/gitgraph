@@ -465,7 +465,7 @@ def _raise_linux(title: str, timeout_s: float) -> bool:
 # that already runs with the same profile costs about 0.5 s on Windows (chrome.exe and
 # chrome.dll load first). Chromium's own hand-over is a single message to the running
 # browser: a WM_COPYDATA message to its "Chrome_MessageWindow" on Windows, a line on its
-# profile's SingletonSocket on Linux. gitgraph sends that message itself. It is not a
+# profile's SingletonSocket on Linux and macOS. gitgraph sends that message itself. It is not a
 # public interface, so open_ui still starts the executable when the window does not
 # connect soon after.
 
@@ -478,8 +478,8 @@ def hand_over(argv: List[str], profile: str, cwd: str) -> bool:
     try:
         if os.name == "nt":
             return _hand_over_windows(argv, profile, cwd)
-        if sys.platform.startswith("linux"):
-            return _hand_over_linux(argv, profile, cwd)
+        if sys.platform.startswith("linux") or sys.platform == "darwin":
+            return _hand_over_posix(argv, profile, cwd)
     except (OSError, ValueError, AttributeError):
         pass
     return False
@@ -517,7 +517,7 @@ def _hand_over_windows(argv: List[str], profile: str, cwd: str) -> bool:
     return bool(sent) and result.value == 1
 
 
-def _hand_over_linux(argv: List[str], profile: str, cwd: str) -> bool:
+def _hand_over_posix(argv: List[str], profile: str, cwd: str) -> bool:
     import socket
 
     path = os.path.join(profile, "SingletonSocket")

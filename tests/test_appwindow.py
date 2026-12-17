@@ -176,16 +176,22 @@ def test_hand_over_needs_a_running_browser(tmp_path):
     assert appwindow.hand_over(argv, str(tmp_path / "profile"), str(tmp_path)) is False
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Chromium's singleton socket is used on Linux")
+@pytest.mark.skipif(os.name == "nt", reason="Chromium's singleton socket is used on Linux and macOS")
 def test_hand_over_speaks_the_singleton_socket(tmp_path):
     import socket
     import threading
 
+    import shutil
+    import tempfile
+
     profile = tmp_path / "profile"
     profile.mkdir()
+    # like Chromium: the socket sits in a short folder (macOS allows 104 bytes), linked from the profile
+    short = tempfile.mkdtemp(dir="/tmp")
+    os.symlink(os.path.join(short, "s"), str(profile / "SingletonSocket"))
     got = []
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
-        server.bind(str(profile / "SingletonSocket"))
+        server.bind(os.path.join(short, "s"))
         server.listen(1)
 
         def answer():
@@ -204,4 +210,5 @@ def test_hand_over_speaks_the_singleton_socket(tmp_path):
         thread.start()
         assert appwindow.hand_over(["chromium", "--app=http://x/"], str(profile), "/work")
         thread.join(5)
+    shutil.rmtree(short, ignore_errors=True)
     assert got == [b"START\0/work\0chromium\0--app=http://x/"]
