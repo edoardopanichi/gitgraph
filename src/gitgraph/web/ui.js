@@ -458,8 +458,8 @@
     q('.ch-branch').innerHTML = bits.join(' · ');
 
     var note = '';
-    if (st.inProgress === 'rebase') note = 'A rebase is in progress: finish it in a terminal (git rebase --continue).';
-    else if (st.inProgress) note = 'A ' + st.inProgress + ' is in progress: commit all files to conclude it.';
+    if (st.inProgress === 'rebase') note = 'A rebase is in progress: finish or undo it in a terminal (git rebase --continue or --abort).';
+    else if (st.inProgress) note = 'A ' + st.inProgress + ' is in progress: commit all files to conclude it, or undo it in a terminal (git ' + st.inProgress + ' --abort).';
     else if (!st.partialAllowed) note = 'There are conflicts: resolve them, then commit all files.';
     if (st.foldedUntracked) note += (note ? ' ' : '') + 'Many new files: untracked folders are listed as one entry.';
     q('.ch-note').hidden = !note;
@@ -490,7 +490,7 @@
     }
     var stash = q('[data-act="stash"]'), discard = q('[data-act="discard"]');
     stash.disabled = busy || !sel || !br.oid || !!st.inProgress;
-    discard.disabled = busy || !sel || !br.oid;
+    discard.disabled = busy || !sel || !br.oid || !!st.inProgress;
     this.msg.disabled = busy;
     if (busy) {
       var b = q('[data-act="' + this.busy + '"]');

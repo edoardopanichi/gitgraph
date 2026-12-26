@@ -7,6 +7,7 @@ per gitgraph process. Same requirements as test_ui.py (Node >= 20, Chromium).
 
 import json
 import os
+import subprocess
 import threading
 import time
 
@@ -170,6 +171,33 @@ def test_discard_and_stash_ask_and_work(served, project):
     assert project.git("status", "--porcelain") == ""
     assert "WIP" in project.git("stash", "list") or "On feature/new-panel" in project.git("stash", "list")
     assert res["badgeHidden"] is True
+    check_audit(res)
+
+
+def test_discard_is_off_during_a_merge(served, project):
+    project.git("add", "-A")
+    project.git("commit", "-q", "-m", "local work")
+    project.git("checkout", "-q", "-b", "other")
+    project.commit("theirs", {"README.md": "# theirs\n", "theirs.txt": "new\n"})
+    project.git("checkout", "-q", "feature/new-panel")
+    project.commit("ours", {"README.md": "# ours\n"})
+    with pytest.raises(subprocess.CalledProcessError):
+        project.git("merge", "other")
+    panel = "#changes-panel "
+    res = run_plan(served, {"width": 1280, "height": 800, "steps": [
+        {"until": LOADED},
+        {"until": "!document.getElementById('changes').hidden"},
+        {"key": "C"},
+        {"until": "document.querySelectorAll('#changes-panel .trow').length > 0"},
+        {"eval": "document.querySelector('%s[data-act=\"discard\"]').disabled" % panel, "name": "discardOff"},
+        {"eval": "document.querySelector('%s[data-act=\"stash\"]').disabled" % panel, "name": "stashOff"},
+        {"eval": "document.querySelector('%s.ch-note').textContent" % panel, "name": "note"},
+        shot("v2-merge-in-progress"),
+        audit("merge"),
+    ]})
+    assert res["discardOff"] is True and res["stashOff"] is True
+    assert "merge is in progress" in res["note"] and "git merge --abort" in res["note"]
+    assert (project.path / "theirs.txt").exists()
     check_audit(res)
 
 

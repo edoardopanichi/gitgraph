@@ -19,13 +19,13 @@ GITGRAPH_SHOTS=/tmp/shots .venv/bin/python -m pytest tests/test_ui.py   # keep U
 | File | Covers |
 | --- | --- |
 | `tests/test_gitdata.py` | git access: refs (tags of tags, U+2028 names), shallow clones, partial-clone fallback, paths |
-| `tests/test_gitops.py` | status, commit (all / subset / renames / odd file names), push and publish to a local bare remote, fetch, stash, discard, checkout and its refusals, diffs, open file; runs on git 2.24 too |
+| `tests/test_gitops.py` | status, commit (all / subset / renames / odd file names), push and publish to a local bare remote, fetch, stash, discard (refused during a merge, cherry-pick, revert or rebase), checkout and its refusals, diffs, open file; runs on git 2.24 too |
 | `tests/test_server.py` | API, token/Host checks, launch link, SSE, lifetime (bye beacon), both pipe readers, write checks (Origin, JSON, stale selection), prefs, joining a window as a tab, hidden pages pause the watcher |
 | `tests/test_cli.py` | parser, `--detach` launch, `--tab` launch link, browser fallback |
 | `tests/test_avatars.py` | remote parsing, GitHub/GitLab lookups through a fake web, cache limits |
 | `tests/js/layout.test.js` | lane layout invariants on hundreds of random histories, query correctness, speed |
 | `tests/test_ui.py` | real headless Chrome: every feature at 5 window sizes and both themes + layout audit |
-| `tests/test_ui_v2.py` | real headless Chrome: commit and publish, discard and stash, labels / stacked label / label menu / picker checkout, refused checkout, details tree and diff (and no sideways jump), the tabbed window with a second gitgraph killed |
+| `tests/test_ui_v2.py` | real headless Chrome: commit and publish, discard and stash (off during a merge), labels / stacked label / label menu / picker checkout, refused checkout, details tree and diff (and no sideways jump), the tabbed window with a second gitgraph killed |
 | `tests/js/tree.test.js`, `diff.test.js` | file tree grouping and the diff parser / inline and split rendering |
 | `tests/test_large_repo.py` | **standard large-repo check** (opt-in, `pytest -m large`): clones git/git and drives every feature on 86k commits, with timings and the audit |
 | `tests/bench.py` | not a test: times every phase and counts git processes, to compare two checkouts (see section 6) |
