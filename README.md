@@ -49,6 +49,8 @@ see below.
   One message box: the first paragraph is the title, the rest the body. The main button reads
   *Commit & Push*, *Commit & Publish* (a branch without upstream is pushed with `-u`), *Push N*
   or *Publish*; *Commit* alone, *Stash* and *Discard…* (with confirmation) sit next to it.
+  While a merge, cherry-pick, revert or rebase is in progress, Stash and Discard are off: the
+  panel says how to finish or undo it (for example `git merge --abort` in a terminal).
 - **Checkout** from the branch/tag picker, from a label in the graph (click it for a small
   menu) or with the *Checkout* button at the top of the commit details. If git refuses (for
   example because of local changes), nothing changes and gitgraph shows git's reason.
@@ -142,7 +144,7 @@ This installs the newest release from `main`; it does nothing until a new versio
 [CHANGELOG.md](CHANGELOG.md)). A specific release, a branch or a local clone:
 
 ```sh
-pipx install --force git+https://github.com/edoardopanichi/gitgraph.git@v2.1.1
+pipx install --force git+https://github.com/edoardopanichi/gitgraph.git@v2.1.2
 pipx install --force git+https://github.com/edoardopanichi/gitgraph.git@<branch>
 pipx install --force /path/to/your/clone
 ```

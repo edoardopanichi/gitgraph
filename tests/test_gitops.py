@@ -295,6 +295,95 @@ def test_discard_restores_and_deletes_new_files(work):
     assert list(files(gitops.status(str(work.path)))) == ["keep.txt"]
 
 
+def _conflicted_pull(work, tmp_path):
+    """A colleague's push changes a.txt (conflict), main.c (clean) and adds new.txt; pull stops."""
+    other = _other_clone(work, tmp_path)
+    other.commit("theirs", {"a.txt": "theirs\n", "src/app/main.c": "int theirs;\n", "new.txt": "theirs\n"})
+    other.git("push", "-q", "origin", "main")
+    work.git("config", "pull.rebase", "false")
+    work.commit("ours", {"a.txt": "ours\n"})
+    with pytest.raises(gitops.OpError, match="(?i)conflict"):
+        gitops.pull(str(work.path))
+    return other
+
+
+@pytest.mark.parametrize("chosen", [None, ["a.txt"], ["src/app/main.c", "new.txt"]],
+                         ids=["all", "conflicted", "clean"])
+def test_discard_is_refused_during_a_merge(work, tmp_path, chosen):
+    # it used to leave the merge open: the next commit then dropped the colleague's
+    # changes, and git, which considers them merged, never brought them back
+    _conflicted_pull(work, tmp_path)
+    seen = all_paths(work)
+    assert sorted(seen) == ["a.txt", "new.txt", "src/app/main.c"]
+    before = work.git("status", "--porcelain")
+    with pytest.raises(gitops.OpError, match="merge is in progress.*git merge --abort") as e:
+        gitops.discard(str(work.path), chosen or seen, seen)
+    assert e.value.status == 409
+    assert work.git("status", "--porcelain") == before  # nothing was touched
+    assert (work.path / "new.txt").read_text(encoding="utf-8") == "theirs\n"
+
+
+def test_a_merge_can_be_finished_or_undone_after_a_refused_discard(work, tmp_path):
+    _conflicted_pull(work, tmp_path)
+    seen = all_paths(work)
+    with pytest.raises(gitops.OpError):
+        gitops.discard(str(work.path), seen, seen)
+    # the way out the message names; pulling again then brings the changes back
+    work.git("merge", "--abort")
+    assert gitops.status(str(work.path))["files"] == [] and gitops.in_progress(str(work.path)) is None
+    with pytest.raises(gitops.OpError, match="(?i)conflict"):
+        gitops.pull(str(work.path))
+    write(work, "a.txt", "resolved\n")
+    seen = all_paths(work)
+    gitops.commit(str(work.path), seen, seen, "Merge theirs")
+    gitops.push(str(work.path))
+    assert len(work.origin.git("log", "-1", "--format=%P", "main").split()) == 2
+    assert work.origin.git("show", "main:src/app/main.c") == "int theirs;"
+    assert work.origin.git("show", "main:new.txt") == "theirs"
+    write(work, "a.txt", "later edit\n")  # nothing in progress any more: discard works again
+    gitops.discard(str(work.path), ["a.txt"], ["a.txt"])
+    assert (work.path / "a.txt").read_text(encoding="utf-8") == "resolved\n"
+
+
+@pytest.mark.parametrize("operation", ["cherry-pick", "revert", "rebase"])
+def test_discard_is_refused_during_other_operations(work, operation):
+    work.git("checkout", "-q", "-b", "other")
+    work.commit("other side", {"a.txt": "other\n", "new.txt": "other\n"})
+    work.git("checkout", "-q", "main")
+    work.commit("main side", {"a.txt": "main\n", "own.txt": "own\n"})
+    work.commit("main again", {"a.txt": "main again\n"})
+    args = {"cherry-pick": ["cherry-pick", "other"], "revert": ["revert", "--no-edit", "HEAD~1"],
+            "rebase": ["rebase", "other"]}[operation]
+    subprocess.run(["git", "-C", str(work.path)] + args, env=work.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert gitops.in_progress(str(work.path)) == operation
+    seen, before = all_paths(work), work.git("status", "--porcelain")
+    with pytest.raises(gitops.OpError, match="%s is in progress.*git %s --abort" % (operation, operation)) as e:
+        gitops.discard(str(work.path), seen, seen)
+    assert e.value.status == 409 and work.git("status", "--porcelain") == before
+    work.git(operation, "--abort")
+    assert gitops.in_progress(str(work.path)) is None
+    assert (work.path / "a.txt").read_text(encoding="utf-8") == "main again\n"
+
+
+def test_a_rebase_stopped_at_a_merge_commit_is_a_rebase(work):
+    # MERGE_HEAD exists too: "git merge --abort" would drop the merge and leave the rebase open
+    base = work.git("rev-parse", "HEAD")
+    work.git("checkout", "-q", "-b", "side")
+    work.commit("side", {"a.txt": "side\n"})
+    work.git("checkout", "-q", "main")
+    work.commit("main", {"a.txt": "main\n"})
+    subprocess.run(["git", "-C", str(work.path), "merge", "-q", "side"], env=work.env,
+                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    work.commit("merge side", {"a.txt": "both\n"})
+    work.git("checkout", "-q", "-b", "onto", base)
+    work.commit("onto", {"onto.txt": "x\n"})
+    work.git("checkout", "-q", "main")
+    subprocess.run(["git", "-C", str(work.path), "rebase", "--rebase-merges", "onto"], env=work.env,
+                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert (work.path / ".git" / "MERGE_HEAD").exists()
+    assert gitops.in_progress(str(work.path)) == "rebase"
+
+
 # ------------------------------------------------------------------ checkout
 def test_checkout_branch_remote_tag_and_commit(work):
     work.git("branch", "dev")
@@ -426,9 +515,11 @@ def test_discard_of_an_add_add_conflict_goes_back_to_head(work):
     work.commit("other both", {"both.txt": "theirs\n"})
     work.git("switch", "-q", "main")
     work.commit("main both", {"both.txt": "ours\n"})
-    subprocess.run(["git", "-C", str(work.path), "merge", "-q", "other"], env=work.env,
+    # --squash: conflicts without a merge in progress (during one, discard is refused)
+    subprocess.run(["git", "-C", str(work.path), "merge", "-q", "--squash", "other"], env=work.env,
                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    assert files(gitops.status(str(work.path)))["both.txt"]["conflict"] is True
+    st = gitops.status(str(work.path))
+    assert files(st)["both.txt"]["conflict"] is True and st["inProgress"] is None
     gitops.discard(str(work.path), ["both.txt"], all_paths(work))
     assert (work.path / "both.txt").read_text(encoding="utf-8") == "ours\n"
     assert "both.txt" not in all_paths(work)

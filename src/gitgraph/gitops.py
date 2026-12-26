@@ -34,12 +34,13 @@ MAX_DIFF_LINES = 12000
 #: Command-line budget for paths (Windows limits a command line to 32k characters).
 ARGV_BUDGET = 28000 if os.name == "nt" else 200000
 
+# rebase first: one that stops at a merge commit has a MERGE_HEAD too
 _IN_PROGRESS = (
+    ("rebase-merge", "rebase"),
+    ("rebase-apply", "rebase"),
     ("MERGE_HEAD", "merge"),
     ("CHERRY_PICK_HEAD", "cherry-pick"),
     ("REVERT_HEAD", "revert"),
-    ("rebase-merge", "rebase"),
-    ("rebase-apply", "rebase"),
 )
 
 
@@ -492,8 +493,17 @@ def discard(repo: str, selected: Sequence[str], seen: Sequence[str]) -> Dict[str
     """Throw away the selected changes: tracked files go back to HEAD, new files are deleted.
 
     Folders (an untracked directory, a nested repository) are never deleted.
+    Refused during a merge, cherry-pick, revert or rebase: the files would go back
+    to HEAD with the operation still open, so the next commit would record a merge
+    without the incoming changes, and git would never offer them again.
     """
     st, chosen, _ = _resolve_selection(repo, selected, seen)
+    busy = st["inProgress"]
+    if busy:
+        finish = "run \"git rebase --continue\"" if busy == "rebase" else "commit all files"
+        raise OpError("a %s is in progress, and discarding files now could lose changes for good. Resolve the "
+                      "conflicts and %s to finish it, or run \"git %s --abort\" in a terminal to undo it"
+                      % (busy, finish, busy), 409)
     if not st["branch"]["oid"]:  # type: ignore[index]
         raise OpError("nothing committed yet: discard is not available")
     tracked = [str(f["path"]) for f in chosen if not f["untracked"]]

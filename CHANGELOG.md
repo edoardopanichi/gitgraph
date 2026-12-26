@@ -3,6 +3,15 @@
 Each release bumps `__version__`, which is what lets `pipx upgrade gitgraph` install it, and is
 tagged `vX.Y.Z` on `main`.
 
+## 2.1.2
+
+- **Fix, possible loss of work**: Discard is refused while a merge, cherry-pick, revert or
+  rebase is in progress. It used to put the files back to the last commit but leave the merge
+  open, so the next Commit & Push recorded the merge without the colleague's changes, and
+  pulling again did not bring them back. The commit panel now says how to finish or undo the
+  operation (`git merge --abort`).
+- A rebase that stops at a merge commit is shown as a rebase, not as a merge.
+
 ## 2.1.1
 
 - Windows: a page that opens many connections at once could have some refused
